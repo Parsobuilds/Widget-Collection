@@ -157,6 +157,20 @@ class HelperFunctionTests(unittest.TestCase):
         finally:
             os.remove(path)
 
+    def test_service_state(self):
+        import socket
+        self.assertIsNone(dm.service_state(0))
+        self.assertIsNone(dm.service_state("bad"))
+        server = socket.socket()
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        port = server.getsockname()[1]
+        try:
+            self.assertTrue(dm.service_state(port))
+        finally:
+            server.close()
+        self.assertFalse(dm.service_state(port))
+
 
 if __name__ == "__main__":
     unittest.main()
