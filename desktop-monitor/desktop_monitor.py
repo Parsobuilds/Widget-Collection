@@ -331,6 +331,9 @@ DEFAULT_CONFIG = {
     "feed_label": "FEED",      # text next to the status-feed dot
     "feed_path": "",           # file whose changes switch the dot green ("" = indicator off)
     "feed_minutes": 10,        # green while the file changed within this many minutes
+    "service_label": "SERVICE",  # text next to the service dot
+    "service_port": 0,         # localhost TCP port a background app listens on (0 = indicator off)
+    "service_command": "",     # optional command the dot runs when clicked (e.g. start the app)
     "hidden_drives": [],       # mount points the user unticked (all fixed drives show by default)
     "disk_alert_enabled": False,   # tray notification when a drive runs low
     "disk_alert_gb": 10.0,     # free-space threshold in GB, per drive
@@ -721,6 +724,31 @@ def feed_state(path, minutes, now=None):
     return age <= minutes * 60.0
 
 
+def service_state(port):
+    """Service indicator: None = not configured, True = something listens on
+    localhost `port`, False = nothing does.
+
+    Reads the TCP table instead of connecting, so the watched app never sees a
+    stray connection from the monitor.
+    """
+    try:
+        port = int(port or 0)
+    except (TypeError, ValueError):
+        return None
+    if port <= 0 or psutil is None:
+        return None
+    try:
+        # A listener is a TCP socket on the port with no remote end. Its status is
+        # not checked: some Windows builds report listeners as NONE, not LISTEN.
+        for conn in psutil.net_connections(kind="tcp"):
+            if conn.laddr and conn.laddr.port == port and not conn.raddr:
+                return True
+    except Exception as exc:
+        log_line("service port check failed: %s" % exc)
+        return None
+    return False
+
+
 # Video adapters that are not a real graphics card (remote desktop, mirror drivers).
 IGNORED_ADAPTERS = ("remote display", "mirror driver", "virtual display", "virtual monitor")
 
@@ -988,6 +1016,7 @@ class MetricsWorker(QtCore.QObject):
         self.hidden_drives = set()
         self.feed_path = ""
         self.feed_minutes = 10.0
+        self.service_port = 0
 
     def configure(self, config: dict) -> None:
         """Take the settings the worker needs (called from the main thread)."""
@@ -997,6 +1026,10 @@ class MetricsWorker(QtCore.QObject):
             self.feed_minutes = max(1.0, float(config.get("feed_minutes") or 10))
         except (TypeError, ValueError):
             self.feed_minutes = 10.0
+        try:
+            self.service_port = int(config.get("service_port") or 0)
+        except (TypeError, ValueError):
+            self.service_port = 0
 
     # -- guarded source: never let one failure block a tick -------------------
     def _call_source(self, name, fn, default=None):
@@ -1366,6 +1399,7 @@ class MetricsWorker(QtCore.QObject):
         disks = [row for row in all_disks
                  if normalise_mount(row.get("mount")) not in self.hidden_drives]
         feed_ok = feed_state(self.feed_path, self.feed_minutes)
+        service_ok = service_state(self.service_port)
 
         return {
             "time": datetime.datetime.now(),
@@ -1386,6 +1420,7 @@ class MetricsWorker(QtCore.QObject):
             "disks": disks,
             "all_drives": [row["mount"] for row in all_disks if row.get("total_gb")],
             "feed_active": feed_ok,
+            "service_active": service_ok,
             "hints": [],
         }
 
@@ -2387,6 +2422,27 @@ class MonitorWidget(QtWidgets.QWidget):
             rec_text_x = cur_x + 10
             rec_w = self._text(painter, rec_text_x, y + 13, "REC", qt_font(8, True), rec_color)
             self._zones.append((QRectF(cur_x - 2, y, rec_w + 15, HEADER_H), "record"))
+            cur_x = rec_text_x + rec_w + 12
+
+        # Optional service indicator: green while a background app listens on its port.
+        service_ok = self._snapshot.get("service_active")
+        if service_ok is not None:
+            label = (str(self.config.get("service_label") or "").strip() or "SERVICE")[:12]
+            dot_color = QColor("#34D399") if service_ok else QColor("#EF4444")
+            dot_cx = cur_x + 5
+            dot_cy = y + 9.5
+            painter.setPen(Qt.NoPen)
+            glow = QColor(dot_color)
+            glow.setAlpha(75)
+            painter.setBrush(glow)
+            painter.drawEllipse(QtCore.QPointF(dot_cx, dot_cy), 5.5, 5.5)
+            painter.setBrush(dot_color)
+            painter.drawEllipse(QtCore.QPointF(dot_cx, dot_cy), 3.2, 3.2)
+            text_x = cur_x + 13
+            text_w = self._text(painter, text_x, y + 13, label, qt_font(8, True),
+                                dot_color if service_ok else C_TEXT2)
+            self._zones.append((QRectF(cur_x - 3, y, text_w + 18, HEADER_H), "run_service"))
+            cur_x = text_x + text_w + 12
 
         return y + HEADER_H
 
@@ -2786,6 +2842,8 @@ class MonitorWidget(QtWidgets.QWidget):
             open_stats_log()
         elif name == "open_feed":
             open_status_feed(self.config)
+        elif name == "run_service":
+            run_service_command(self.config)
         elif name == "settings":
             QTimer.singleShot(0, self.open_settings)
         self.update()
@@ -3406,6 +3464,19 @@ def open_status_feed(config):
         log_line("could not open the status feed file: %s" % exc)
 
 
+def run_service_command(config):
+    """Run the command the user set for the service dot (e.g. start the app), detached."""
+    command = str(config.get("service_command") or "").strip()
+    if not command:
+        return
+    try:
+        flags = 0x08000000 if IS_WINDOWS else 0   # CREATE_NO_WINDOW
+        subprocess.Popen(command, shell=True, creationflags=flags,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as exc:
+        log_line("could not run the service command: %s" % exc)
+
+
 def build_tray(widget):
     if not QSystemTrayIcon.isSystemTrayAvailable():
         log_line("no system tray available; controls are unavailable")
@@ -3579,6 +3650,13 @@ def normalise_config(config):
     # Settings window values
     config["feed_label"] = str(config.get("feed_label") or "FEED").strip()[:12] or "FEED"
     config["feed_path"] = str(config.get("feed_path") or "").strip()
+    config["service_label"] = (str(config.get("service_label") or "SERVICE").strip()[:12]
+                               or "SERVICE")
+    config["service_command"] = str(config.get("service_command") or "").strip()
+    try:
+        config["service_port"] = max(0, min(65535, int(config.get("service_port") or 0)))
+    except (TypeError, ValueError):
+        config["service_port"] = 0
     try:
         config["feed_minutes"] = max(1, min(1440, int(config.get("feed_minutes") or 10)))
     except (TypeError, ValueError):
