@@ -1,0 +1,16 @@
+{
+  "name": "Desktop Widgets",
+  "short_name": "Widgets",
+  "description": "Monitor your PC hardware, services, To-Do list, SMART goals, and AI usage from your phone.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0a0d13",
+  "theme_color": "#0d1117",
+  "icons": [
+    {
+      "src": "img/app_icon.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

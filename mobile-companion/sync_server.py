@@ -1,0 +1,1278 @@
+"""Portable Mobile Companion Sync Gateway & REST API for Desktop Widgets.
+
+Runs on Windows or Linux and pairs your phone (browser/PWA or Android APK)
+with your installed Desktop Widgets suite:
+
+  1. Desktop Monitor — CPU model/load/temp, GPU/VRAM/temp, RAM DDR spec,
+     storage drives with SSD/HDD badges, top processes, and hardware history.
+  2. To-Do & SMART Goals — live two-way sync with your To-Do Widget data.
+  3. AI Usage Monitor — live limits, favourites, and credits from Usage Monitor.
+  4. Widget Controls — live frosted-glass blur, tint, brightness, saturation.
+  5. Optional Remote Linux Hosts & Services — configure optional SSH hosts or
+     local services in `sync_config.json` (none required for single-PC use).
+
+Usage:
+    python sync_server.py
+    python sync_server.py --port 8888 --host 0.0.0.0
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import datetime
+import hmac
+import ipaddress
+import json
+import os
+import platform
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import psutil
+from flask import Flask, Response, jsonify, request, send_from_directory
+
+# ---------------------------------------------------------------------------
+# Portable Paths & Sibling Widget Imports
+# ---------------------------------------------------------------------------
+
+BASE_DIR = Path(__file__).resolve().parent
+REPO_ROOT = BASE_DIR.parent
+WEB_DIR = BASE_DIR / "www"
+TODO_APP_DIR = REPO_ROOT / "todo-widget" / "app"
+DESKTOP_MONITOR_DIR = REPO_ROOT / "desktop-monitor"
+USAGE_MONITOR_DIR = REPO_ROOT / "usage-monitor"
+
+for candidate in (TODO_APP_DIR, DESKTOP_MONITOR_DIR, USAGE_MONITOR_DIR):
+    if candidate.is_dir() and str(candidate) not in sys.path:
+        sys.path.insert(0, str(candidate))
+
+
+def get_suite_data_dir() -> Path:
+    """Return the platform-standard DesktopWidgets user data directory."""
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        return Path(appdata) / "DesktopWidgets"
+    xdg = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(xdg) / "DesktopWidgets"
+
+
+SUITE_DATA_DIR = get_suite_data_dir()
+SUITE_TODO_PATH = SUITE_DATA_DIR / "TodoWidget" / "todo" / "To Do List.txt"
+SUITE_TODO_BAK = SUITE_DATA_DIR / "TodoWidget" / "To Do List.txt.bak"
+SUITE_GOALS_PATH = SUITE_DATA_DIR / "TodoWidget" / "Goals.json"
+SUITE_GOALS_BAK = SUITE_DATA_DIR / "TodoWidget" / "Goals.json.bak"
+SUITE_BG_CONFIG = SUITE_DATA_DIR / "widget_background.json"
+SUITE_STATS_CSV = SUITE_DATA_DIR / "DesktopMonitor" / "stats_log.csv"
+
+
+def load_sync_config() -> dict[str, Any]:
+    """Load optional user config from ./sync_config.json or suite data folder."""
+    for path in (BASE_DIR / "sync_config.json", SUITE_DATA_DIR / "sync_config.json"):
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+            except (OSError, json.JSONDecodeError):
+                pass
+    return {}
+
+
+SYNC_CONFIG: dict[str, Any] = load_sync_config()
+SERVER_PORT: int = int(os.environ.get("WIDGET_SYNC_PORT") or SYNC_CONFIG.get("port") or 8888)
+WIDGET_SYNC_TOKEN: str = (
+    os.environ.get("WIDGET_SYNC_TOKEN") or str(SYNC_CONFIG.get("token") or "")
+).strip()
+
+# Optional widget managers (gracefully degraded if a user didn't install a widget)
+try:
+    from todo_manager import TodoListManager  # type: ignore
+except Exception:
+    TodoListManager = None  # type: ignore
+
+try:
+    from goals_manager import GoalsManager  # type: ignore
+except Exception:
+    GoalsManager = None  # type: ignore
+
+try:
+    import provider_config as _wc_provider_config  # type: ignore
+    from cache import UsageCache as _WCUsageCache  # type: ignore
+    from models import (  # type: ignore
+        build_credit_rows,
+        build_provider_summaries,
+        format_reset_countdown,
+        is_compact_row,
+        is_header_window_row,
+        model_display_row,
+        uses_inline_metrics,
+    )
+    from usage_monitor import (  # type: ignore
+        collect_rows as _wc_collect_rows,
+        load_config as load_usage_config,
+        save_config as save_usage_config,
+    )
+
+    _usage_cache = _WCUsageCache()
+except Exception:
+    _wc_provider_config = None
+    _wc_collect_rows = None
+    load_usage_config = None
+    save_usage_config = None
+    _usage_cache = None
+
+
+# ---------------------------------------------------------------------------
+# Network Auto-Detection & Security Guards
+# ---------------------------------------------------------------------------
+
+PRIVATE_NETS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),  # Tailscale / CGNAT
+)
+
+PROTECTED_PROCESS_NAMES: frozenset[str] = frozenset({
+    "system", "smss.exe", "csrss.exe", "wininit.exe", "services.exe",
+    "lsass.exe", "svchost.exe", "explorer.exe", "tailscaled.exe",
+    "systemd", "init", "sshd", "tailscaled",
+})
+
+APP_WEBVIEW_ORIGINS: frozenset[str] = frozenset({
+    "https://localhost",
+    "http://localhost",
+    "capacitor://localhost",
+})
+
+
+def get_network_ips() -> dict[str, Optional[str]]:
+    """Auto-detect this machine's local LAN IP and optional Tailscale IPv4."""
+    lan_ip: Optional[str] = None
+    tailscale_ip: Optional[str] = None
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("192.0.2.1", 80))
+            cand = sock.getsockname()[0]
+            if cand and not cand.startswith("127."):
+                lan_ip = cand
+    except OSError:
+        pass
+
+    if shutil.which("tailscale"):
+        try:
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            out = subprocess.check_output(
+                ["tailscale", "ip", "-4"],
+                text=True,
+                timeout=2.0,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+            ).strip()
+            if out:
+                tailscale_ip = out.splitlines()[0].strip()
+        except Exception:
+            pass
+
+    return {"lan": lan_ip, "tailscale": tailscale_ip}
+
+
+def is_allowed_client_ip(remote_addr: Optional[str]) -> bool:
+    """Allow loopback, RFC1918 private LANs, and Tailscale (100.64/10)."""
+    if not remote_addr:
+        return False
+    try:
+        addr = ipaddress.ip_address(remote_addr.strip())
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    if addr.is_loopback:
+        return True
+    if isinstance(addr, ipaddress.IPv4Address):
+        return any(addr in net for net in PRIVATE_NETS)
+    return False
+
+
+def _allowed_hostnames() -> set[str]:
+    """Dynamically allow localhost, hostname, detected IPs, and configured extras."""
+    ips = get_network_ips()
+    hosts = {"127.0.0.1", "localhost", socket.gethostname().lower()}
+    if ips.get("lan"):
+        hosts.add(ips["lan"].lower())
+    if ips.get("tailscale"):
+        hosts.add(ips["tailscale"].lower())
+    for extra in SYNC_CONFIG.get("allowed_hostnames") or []:
+        if isinstance(extra, str) and extra.strip():
+            hosts.add(extra.strip().lower())
+    return hosts
+
+
+def _hostname_of(host_header: str) -> str:
+    return host_header.rsplit(":", 1)[0].strip("[]").lower() if host_header else ""
+
+
+def is_allowed_origin(origin: str) -> bool:
+    if origin in APP_WEBVIEW_ORIGINS:
+        return True
+    for hostname in _allowed_hostnames():
+        if origin in (f"http://{hostname}:{SERVER_PORT}", f"https://{hostname}:{SERVER_PORT}"):
+            return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Flask App & Request Guards
+# ---------------------------------------------------------------------------
+
+app = Flask(__name__, static_folder=None)
+
+
+@app.before_request
+def guard_request():
+    """Enforce private-network IP, Host header, Origin, JSON, and optional token."""
+    if not is_allowed_client_ip(request.remote_addr):
+        return jsonify({"ok": False, "error": "Client IP not allowed"}), 403
+    if _hostname_of(request.host) not in _allowed_hostnames():
+        return jsonify({"ok": False, "error": "Unknown host"}), 403
+    origin = request.headers.get("Origin", "").strip().lower()
+    if origin and not is_allowed_origin(origin):
+        return jsonify({"ok": False, "error": "Origin not allowed"}), 403
+    if WIDGET_SYNC_TOKEN and request.path.startswith("/api/") and request.method != "OPTIONS":
+        auth = request.headers.get("Authorization", "")
+        if not auth.startswith("Bearer ") or not hmac.compare_digest(
+            auth[len("Bearer "):].encode("utf-8"),
+            WIDGET_SYNC_TOKEN.encode("utf-8"),
+        ):
+            return jsonify({"ok": False, "error": "Unauthorized"}), 401
+    if (
+        request.path.startswith("/api/")
+        and request.method in ("POST", "PUT", "DELETE")
+        and (request.content_length or 0) > 0
+        and not request.is_json
+    ):
+        return jsonify({"ok": False, "error": "Content-Type must be application/json"}), 415
+    return None
+
+
+@app.after_request
+def add_cors_headers(response: Response) -> Response:
+    origin = request.headers.get("Origin", "").strip().lower()
+    if origin and is_allowed_origin(origin):
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Vary"] = "Origin"
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Requested-With"
+    response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    return response
+
+
+@app.route("/api/<path:_path>", methods=["OPTIONS"])
+def handle_options(_path: str):
+    return "", 204
+
+
+# ---------------------------------------------------------------------------
+# Cross-Platform Local Hardware Poller
+# ---------------------------------------------------------------------------
+
+class HardwarePoller(threading.Thread):
+    """Continuously samples CPU, GPU, RAM, storage drives, and temperatures."""
+
+    def __init__(self, interval: float = 2.0):
+        super().__init__(daemon=True, name="HardwarePoller")
+        self.interval = interval
+        self.lock = threading.Lock()
+        self.latest_snapshot: dict[str, Any] = {}
+        self.history: list[dict[str, Any]] = []
+        self._cpu_name = "Processor"
+        self._gpu_name: Optional[str] = None
+        self._ram_type = "System Physical Memory"
+        self._disk_media_types: dict[str, str] = {}
+        self._nvml_handle = None
+
+        psutil.cpu_percent(interval=None)
+        self._prime_hardware_specs()
+        self._init_nvml()
+        self.poll_cycle()
+
+    def _prime_hardware_specs(self) -> None:
+        if sys.platform == "win32":
+            self._prime_windows_specs()
+        else:
+            self._prime_linux_specs()
+
+    def _prime_windows_specs(self) -> None:
+        try:
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+            ) as key:
+                val, _ = winreg.QueryValueEx(key, "ProcessorNameString")
+                if isinstance(val, str) and val.strip():
+                    self._cpu_name = " ".join(val.split())
+        except Exception:
+            self._cpu_name = platform.processor() or "Processor"
+
+        ps_cmd = (
+            "$mem = @(Get-CimInstance Win32_PhysicalMemory | Select-Object Capacity,SMBIOSMemoryType,ConfiguredClockSpeed,Speed);"
+            "$disks = @(Get-Partition | Where-Object { $_.DriveLetter } | ForEach-Object {"
+            "  $dl = \"$($_.DriveLetter):\\\";"
+            "  $d = Get-Disk -Number $_.DiskNumber -ErrorAction SilentlyContinue;"
+            "  $pd = Get-PhysicalDisk | Where-Object { $_.DeviceId -eq [string]$d.Number -or $_.FriendlyName -eq $d.FriendlyName } | Select-Object -First 1;"
+            "  [PSCustomObject]@{ Mount=$dl; Bus=[string]$d.BusType; Media=[string]$pd.MediaType }"
+            "});"
+            "@{ mem=$mem; disks=$disks } | ConvertTo-Json -Depth 4 -Compress"
+        )
+        try:
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            out = subprocess.check_output(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+                text=True,
+                timeout=6.0,
+                creationflags=creationflags,
+            ).strip()
+            info = json.loads(out) if out else {}
+            smbios_map = {
+                20: "DDR", 21: "DDR2", 24: "DDR3", 26: "DDR4",
+                30: "LPDDR4", 34: "DDR5", 35: "LPDDR5",
+            }
+            mems = info.get("mem") or []
+            if isinstance(mems, dict):
+                mems = [mems]
+            if mems:
+                ddr = next((smbios_map[int(m.get("SMBIOSMemoryType") or 0)] for m in mems if int(m.get("SMBIOSMemoryType") or 0) in smbios_map), None)
+                speed = next((int(m.get("ConfiguredClockSpeed") or m.get("Speed") or 0) for m in mems if int(m.get("ConfiguredClockSpeed") or m.get("Speed") or 0) > 0), None)
+                caps = [round(int(m.get("Capacity") or 0) / (1024 ** 3)) for m in mems if int(m.get("Capacity") or 0) > 0]
+                parts: list[str] = []
+                if ddr:
+                    parts.append(ddr)
+                if speed:
+                    parts.append(f"{speed} MT/s")
+                if caps:
+                    parts.append(f"{len(caps)}x{caps[0]} GB" if len(set(caps)) == 1 else f"{sum(caps)} GB")
+                if parts:
+                    self._ram_type = " · ".join(parts)
+
+            dlist = info.get("disks") or []
+            if isinstance(dlist, dict):
+                dlist = [dlist]
+            for d in dlist:
+                mount = str(d.get("Mount") or "").upper()
+                bus = str(d.get("Bus") or "").upper()
+                media = str(d.get("Media") or "").upper()
+                if not mount:
+                    continue
+                if "NVME" in bus:
+                    self._disk_media_types[mount] = "NVMe SSD"
+                elif "SSD" in media:
+                    self._disk_media_types[mount] = "SATA SSD" if "SATA" in bus else "SSD"
+                elif "HDD" in media:
+                    self._disk_media_types[mount] = "HDD"
+        except Exception:
+            pass
+
+    def _prime_linux_specs(self) -> None:
+        try:
+            with open("/proc/cpuinfo", encoding="utf-8", errors="ignore") as fh:
+                for line in fh:
+                    if line.lower().startswith("model name"):
+                        self._cpu_name = line.split(":", 1)[1].strip()
+                        break
+        except OSError:
+            self._cpu_name = platform.processor() or "Linux CPU"
+
+        board_file = Path("/sys/devices/virtual/dmi/id/board_name")
+        if board_file.is_file():
+            try:
+                board = board_file.read_text(encoding="utf-8", errors="ignore").strip()
+                if board:
+                    self._ram_type = f"System Memory · {board}"
+            except OSError:
+                pass
+
+    def _init_nvml(self) -> None:
+        try:
+            import pynvml  # type: ignore
+
+            pynvml.nvmlInit()
+            self._nvml_handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+            name = pynvml.nvmlDeviceGetName(self._nvml_handle)
+            self._gpu_name = name.decode("utf-8", "replace") if isinstance(name, bytes) else str(name)
+        except Exception:
+            self._nvml_handle = None
+
+    def _read_cpu_temp(self) -> Optional[float]:
+        if sys.platform == "win32":
+            temp_file = SUITE_DATA_DIR / "DesktopMonitor" / "cpu_temp.json"
+            if temp_file.is_file():
+                try:
+                    data = json.loads(temp_file.read_text(encoding="utf-8"))
+                    if time.time() - float(data.get("ts") or 0) < 30:
+                        val = data.get("temp_c")
+                        if val is not None:
+                            return round(float(val), 1)
+                except Exception:
+                    pass
+            return None
+
+        hwmon = Path("/sys/class/hwmon")
+        if hwmon.is_dir():
+            for entry in sorted(hwmon.iterdir()):
+                try:
+                    hw_name = (entry / "name").read_text(encoding="utf-8").strip().lower()
+                    if any(k in hw_name for k in ("k10temp", "coretemp", "zenpower", "cpu")):
+                        raw = (entry / "temp1_input").read_text(encoding="utf-8").strip()
+                        return round(int(raw) / 1000.0, 1)
+                except Exception:
+                    continue
+        return None
+
+    def _detect_linux_media_type(self, device_path: str) -> str:
+        dev = os.path.basename(device_path or "")
+        if dev.startswith("nvme"):
+            return "NVMe SSD"
+        base = dev.rstrip("0123456789")
+        rot = Path(f"/sys/block/{base}/queue/rotational")
+        if rot.is_file():
+            try:
+                return "HDD" if rot.read_text(encoding="utf-8").strip() == "1" else "SATA SSD"
+            except OSError:
+                pass
+        return ""
+
+    def poll_cycle(self) -> None:
+        gib = 1024.0 ** 3
+        cpu_load = round(psutil.cpu_percent(interval=None), 1)
+        cpu_temp = self._read_cpu_temp()
+
+        gpu_load = gpu_temp = vram_used = vram_total = vram_pct = None
+        if self._nvml_handle is not None:
+            try:
+                import pynvml  # type: ignore
+
+                util = pynvml.nvmlDeviceGetUtilizationRates(self._nvml_handle)
+                gpu_load = float(util.gpu)
+                gpu_temp = float(pynvml.nvmlDeviceGetTemperature(self._nvml_handle, pynvml.NVML_TEMPERATURE_GPU))
+                mem = pynvml.nvmlDeviceGetMemoryInfo(self._nvml_handle)
+                vram_used = round(mem.used / gib, 2)
+                vram_total = round(mem.total / gib, 2)
+                vram_pct = round((vram_used / vram_total) * 100.0, 1) if vram_total else None
+            except Exception:
+                self._nvml_handle = None
+
+        if gpu_load is None and shutil.which("nvidia-smi"):
+            try:
+                creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                out = subprocess.check_output(
+                    ["nvidia-smi", "--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"],
+                    text=True,
+                    timeout=1.5,
+                    creationflags=creationflags,
+                ).strip()
+                parts = [p.strip() for p in out.splitlines()[0].split(",")]
+                if len(parts) >= 5:
+                    self._gpu_name = parts[0]
+                    gpu_load = float(parts[1])
+                    gpu_temp = float(parts[2])
+                    vram_used = round(float(parts[3]) / 1024.0, 2)
+                    vram_total = round(float(parts[4]) / 1024.0, 1)
+                    vram_pct = round((vram_used / vram_total) * 100.0, 1) if vram_total else None
+            except Exception:
+                pass
+
+        vm = psutil.virtual_memory()
+        ram_used = round((vm.total - vm.available) / gib, 1)
+        ram_total = round(vm.total / gib, 1)
+        ram_pct = round(vm.percent, 1)
+
+        disks: list[dict[str, Any]] = []
+        seen_dev: set[str] = set()
+        for part in psutil.disk_partitions(all=False):
+            if "cdrom" in part.opts or not part.fstype:
+                continue
+            if sys.platform != "win32":
+                if part.fstype in ("squashfs", "tmpfs", "devtmpfs", "overlay", "efivarfs", "vfat"):
+                    continue
+                if part.mountpoint.startswith(("/boot", "/snap", "/run", "/sys", "/proc")):
+                    continue
+                if part.device in seen_dev:
+                    continue
+                seen_dev.add(part.device)
+            try:
+                usage = psutil.disk_usage(part.mountpoint)
+                if usage.total < gib:
+                    continue
+                media_type = (
+                    self._disk_media_types.get(part.mountpoint.upper(), "")
+                    if sys.platform == "win32"
+                    else self._detect_linux_media_type(part.device)
+                )
+                disks.append({
+                    "mount": part.mountpoint,
+                    "media_type": media_type,
+                    "total_gb": round(usage.total / gib, 1),
+                    "free_gb": round(usage.free / gib, 1),
+                    "used_pct": round(usage.percent, 1),
+                })
+            except Exception:
+                continue
+
+        snap = {
+            "online": True,
+            "host": socket.gethostname(),
+            "cpu_load": cpu_load,
+            "cpu_temp": cpu_temp,
+            "cpu_name": self._cpu_name,
+            "gpu_name": self._gpu_name or "Integrated / No NVIDIA GPU",
+            "gpu_load": gpu_load,
+            "gpu_temp": gpu_temp,
+            "vram_used": vram_used,
+            "vram_total": vram_total,
+            "vram_pct": vram_pct,
+            "ram_used": ram_used,
+            "ram_total": ram_total,
+            "ram_pct": ram_pct,
+            "ram_type": self._ram_type,
+            "disks": disks,
+        }
+        with self.lock:
+            self.latest_snapshot = snap
+            self.history.append({
+                "timestamp": datetime.datetime.now().strftime("%H:%M:%S"),
+                "cpu_load": cpu_load,
+                "cpu_temp": cpu_temp,
+                "gpu_load": gpu_load,
+                "ram_pct": ram_pct,
+            })
+            if len(self.history) > 30:
+                del self.history[:-30]
+
+    def run(self) -> None:
+        while True:
+            time.sleep(self.interval)
+            try:
+                self.poll_cycle()
+            except Exception:
+                pass
+
+    def get_snapshot(self) -> dict[str, Any]:
+        with self.lock:
+            return dict(self.latest_snapshot)
+
+    def get_history(self) -> list[dict[str, Any]]:
+        if SUITE_STATS_CSV.is_file():
+            try:
+                with SUITE_STATS_CSV.open("r", encoding="utf-8", errors="ignore") as fh:
+                    rows = list(csv.DictReader(fh))[-30:]
+                    if rows:
+                        return rows
+            except OSError:
+                pass
+        with self.lock:
+            return list(self.history)
+
+
+def get_top_processes(limit: int = 30) -> list[dict[str, Any]]:
+    groups: dict[str, dict[str, Any]] = {}
+    for proc in psutil.process_iter(["name", "memory_info"]):
+        try:
+            name = proc.info.get("name") or "unknown"
+            rss = (proc.info["memory_info"].rss if proc.info.get("memory_info") else 0) / (1024 * 1024)
+            entry = groups.setdefault(name, {"name": name, "count": 0, "rss_mb": 0.0})
+            entry["count"] += 1
+            entry["rss_mb"] += rss
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+    return sorted(
+        ({"name": g["name"], "count": g["count"], "rss_mb": round(g["rss_mb"], 1)} for g in groups.values()),
+        key=lambda x: x["rss_mb"],
+        reverse=True,
+    )[:limit]
+
+
+# ---------------------------------------------------------------------------
+# Optional Remote Linux SSH Host Telemetry
+# ---------------------------------------------------------------------------
+
+_REMOTE_PROBE_SCRIPT = r"""
+import json, os, socket, subprocess, time
+import psutil
+
+cpu_load = psutil.cpu_percent(interval=0.2)
+cpu_name = "Linux CPU"
+try:
+    with open("/proc/cpuinfo", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            if line.lower().startswith("model name"):
+                cpu_name = line.split(":", 1)[1].strip()
+                break
+except Exception:
+    pass
+
+cpu_temp = None
+try:
+    for name in sorted(os.listdir("/sys/class/hwmon")):
+        p = os.path.join("/sys/class/hwmon", name)
+        hw = open(os.path.join(p, "name")).read().strip().lower()
+        if any(k in hw for k in ("k10temp", "coretemp", "zenpower", "cpu")):
+            tpath = os.path.join(p, "temp1_input")
+            if os.path.exists(tpath):
+                cpu_temp = round(int(open(tpath).read().strip()) / 1000.0, 1)
+                break
+except Exception:
+    pass
+
+gpu_name = gpu_load = gpu_temp = vram_used = vram_total = vram_pct = None
+try:
+    out = subprocess.check_output(
+        ["nvidia-smi", "--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"],
+        text=True, timeout=2.5
+    ).strip()
+    if out:
+        parts = [p.strip() for p in out.splitlines()[0].split(",")]
+        gpu_name = parts[0]
+        gpu_load = float(parts[1])
+        gpu_temp = float(parts[2])
+        used_mib, tot_mib = float(parts[3]), float(parts[4])
+        vram_used = round(used_mib / 1024.0, 2)
+        vram_total = round(tot_mib / 1024.0, 1)
+        vram_pct = round((used_mib / tot_mib) * 100.0, 1) if tot_mib > 0 else 0.0
+except Exception:
+    pass
+
+vm = psutil.virtual_memory()
+ram_used = round(vm.used / (1024 ** 3), 1)
+ram_total = round(vm.total / (1024 ** 3), 1)
+ram_pct = round(vm.percent, 1)
+ram_type = "System Physical Memory"
+try:
+    if os.path.exists("/sys/devices/virtual/dmi/id/board_name"):
+        board = open("/sys/devices/virtual/dmi/id/board_name").read().strip()
+        if board:
+            ram_type = f"System Memory \u00b7 {board}"
+except Exception:
+    pass
+
+def _media_type(device_path):
+    dev = os.path.basename(device_path or "")
+    if dev.startswith("nvme"):
+        return "NVMe SSD"
+    base = dev.rstrip("0123456789")
+    rot = f"/sys/block/{base}/queue/rotational"
+    if os.path.exists(rot):
+        try:
+            return "HDD" if open(rot).read().strip() == "1" else "SATA SSD"
+        except Exception:
+            pass
+    return ""
+
+disks, seen = [], set()
+for part in psutil.disk_partitions(all=False):
+    if part.fstype in ("squashfs", "tmpfs", "devtmpfs", "overlay", "efivarfs", "vfat"):
+        continue
+    if part.mountpoint.startswith(("/boot", "/snap", "/run", "/sys", "/proc")):
+        continue
+    if part.device in seen:
+        continue
+    seen.add(part.device)
+    try:
+        u = psutil.disk_usage(part.mountpoint)
+        if u.total < 1024 ** 3:
+            continue
+        disks.append({
+            "mount": part.mountpoint,
+            "media_type": _media_type(part.device),
+            "total_gb": round(u.total / (1024 ** 3), 1),
+            "free_gb": round(u.free / (1024 ** 3), 1),
+            "used_pct": round(u.percent, 1),
+        })
+    except Exception:
+        pass
+
+proc_groups = {}
+for proc in psutil.process_iter(["name", "memory_info"]):
+    try:
+        name = proc.info.get("name") or "unknown"
+        rss = (proc.info["memory_info"].rss if proc.info.get("memory_info") else 0) / (1024 * 1024)
+        g = proc_groups.setdefault(name, {"name": name, "count": 0, "rss_mb": 0.0})
+        g["count"] += 1
+        g["rss_mb"] += rss
+    except Exception:
+        pass
+processes = sorted(
+    ({"name": g["name"], "count": g["count"], "rss_mb": round(g["rss_mb"], 1)} for g in proc_groups.values()),
+    key=lambda x: x["rss_mb"], reverse=True
+)[:30]
+
+def _fmt_up(secs):
+    secs = max(0, int(secs))
+    d, r = divmod(secs, 86400)
+    h, r = divmod(r, 3600)
+    m = r // 60
+    return f"{d}d {h}h" if d else (f"{h}h {m}m" if h else f"{m}m")
+
+containers = []
+now_ts = time.time()
+for p in psutil.process_iter(["pid", "cmdline", "create_time"]):
+    try:
+        cmd = p.info.get("cmdline") or []
+        if not cmd or "containerd-shim" not in cmd[0]:
+            continue
+        cid = cmd[cmd.index("-id") + 1][:12] if "-id" in cmd and cmd.index("-id") + 1 < len(cmd) else ""
+        children = p.children(recursive=True)
+        rss = sum((c.memory_info().rss / (1024 * 1024)) for c in children)
+        root_proc = children[0].name() if children else "container"
+        containers.append({
+            "id": cid, "name": root_proc, "procs": len(children),
+            "rss_mb": round(rss, 1), "uptime": _fmt_up(now_ts - float(p.info.get("create_time") or now_ts)),
+        })
+    except Exception:
+        pass
+containers.sort(key=lambda x: x["rss_mb"], reverse=True)
+
+lan_ip = ts_ip = None
+try:
+    for ip in subprocess.check_output(["hostname", "-I"], text=True, timeout=2.0).split():
+        if ip.startswith(("192.168.", "10.", "172.")) and not lan_ip:
+            lan_ip = ip
+        elif ip.startswith("100.") and not ts_ip:
+            ts_ip = ip
+except Exception:
+    pass
+
+uptime_str = ""
+try:
+    uptime_str = subprocess.check_output(["uptime", "-p"], text=True, timeout=2.0).strip()
+except Exception:
+    pass
+
+print(json.dumps({
+    "online": True, "host": socket.gethostname(),
+    "cpu_load": round(cpu_load, 1), "cpu_temp": cpu_temp, "cpu_name": cpu_name,
+    "gpu_name": gpu_name, "gpu_load": gpu_load, "gpu_temp": gpu_temp,
+    "vram_used": vram_used, "vram_total": vram_total, "vram_pct": vram_pct,
+    "ram_used": ram_used, "ram_total": ram_total, "ram_pct": ram_pct, "ram_type": ram_type,
+    "disks": disks, "lan_ip": lan_ip, "tailscale_ip": ts_ip,
+    "uptime": uptime_str, "processes": processes, "containers": containers,
+}))
+""".strip()
+
+_remote_cache_lock = threading.Lock()
+_remote_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_remote_history: dict[str, list[dict[str, Any]]] = {}
+
+
+def _configured_remote_hosts() -> list[dict[str, Any]]:
+    raw = SYNC_CONFIG.get("remote_hosts") or []
+    return [h for h in raw if isinstance(h, dict) and h.get("id") and h.get("ssh_target")]
+
+
+def _collect_remote_host(host_cfg: dict[str, Any], force: bool = False) -> dict[str, Any]:
+    host_id = str(host_cfg["id"])
+    now = time.monotonic()
+    with _remote_cache_lock:
+        cached = _remote_cache.get(host_id)
+        if not force and cached and (now - cached[0]) < 2.5:
+            return dict(cached[1])
+
+    try:
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        res = subprocess.run(
+            [
+                "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3",
+                "-o", "StrictHostKeyChecking=accept-new",
+                str(host_cfg["ssh_target"]), "python3 -",
+            ],
+            input=_REMOTE_PROBE_SCRIPT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=6.0,
+            creationflags=creationflags,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            raise RuntimeError((res.stderr or f"ssh exit {res.returncode}").strip()[:160])
+        snap = json.loads(res.stdout)
+        with _remote_cache_lock:
+            hist = _remote_history.setdefault(host_id, [])
+            hist.append({
+                "timestamp": datetime.datetime.now().strftime("%H:%M:%S"),
+                "cpu_load": snap.get("cpu_load"),
+                "cpu_temp": snap.get("cpu_temp"),
+                "gpu_load": snap.get("gpu_load"),
+                "ram_pct": snap.get("ram_pct"),
+            })
+            if len(hist) > 30:
+                del hist[:-30]
+            snap["stats_log"] = list(hist)
+            _remote_cache[host_id] = (time.monotonic(), snap)
+        return dict(snap)
+    except Exception as exc:
+        return {
+            "online": False,
+            "host": str(host_cfg.get("name") or host_id),
+            "error": str(exc)[:160],
+            "disks": [],
+            "processes": [],
+            "containers": [],
+            "stats_log": list(_remote_history.get(host_id, [])),
+        }
+
+
+# ---------------------------------------------------------------------------
+# Background Poller Instance
+# ---------------------------------------------------------------------------
+
+_poller: Optional[HardwarePoller] = None
+
+
+def get_poller() -> HardwarePoller:
+    global _poller
+    if _poller is None:
+        _poller = HardwarePoller(interval=2.0)
+        _poller.start()
+    return _poller
+
+
+# ---------------------------------------------------------------------------
+# API Routes
+# ---------------------------------------------------------------------------
+
+@app.route("/api/status", methods=["GET"])
+def api_status():
+    ips = get_network_ips()
+    remotes = [
+        {"id": str(h["id"]), "name": str(h.get("name") or h["id"])}
+        for h in _configured_remote_hosts()
+    ]
+    return jsonify({
+        "status": "online",
+        "pc_name": socket.gethostname(),
+        "platform": sys.platform,
+        "lan_ip": ips.get("lan"),
+        "tailscale_ip": ips.get("tailscale"),
+        "port": SERVER_PORT,
+        "auth_required": bool(WIDGET_SYNC_TOKEN),
+        "remote_hosts": remotes,
+        "time": datetime.datetime.now().isoformat(),
+        "python_version": sys.version.split()[0],
+    })
+
+
+@app.route("/api/desktop-monitor", methods=["GET"])
+def api_desktop_monitor():
+    poller = get_poller()
+    data = poller.get_snapshot()
+    ips = get_network_ips()
+    data["lan_ip"] = ips.get("lan")
+    data["tailscale_ip"] = ips.get("tailscale")
+    data["processes"] = get_top_processes(30)
+    data["stats_log"] = poller.get_history()
+    return jsonify(data)
+
+
+@app.route("/api/remote-monitor/<host_id>", methods=["GET"])
+def api_remote_monitor(host_id: str):
+    cfg = next((h for h in _configured_remote_hosts() if str(h["id"]) == host_id), None)
+    if cfg is None:
+        return jsonify({"online": False, "error": f"Unknown remote host: {host_id}"}), 404
+    force = request.args.get("refresh", "false").lower() == "true"
+    return jsonify(_collect_remote_host(cfg, force=force))
+
+
+@app.route("/api/desktop-monitor/kill-process", methods=["POST"])
+def api_kill_process():
+    req = request.get_json(silent=True) or {}
+    name = req.get("name")
+    if not name:
+        return jsonify({"ok": False, "error": "Missing process name"}), 400
+    target = str(name).strip().lower()
+    if target in PROTECTED_PROCESS_NAMES:
+        return jsonify({"ok": False, "error": f"Refusing to terminate protected process: {name}"}), 403
+    killed = 0
+    errors: list[str] = []
+    for proc in psutil.process_iter(["name", "pid"]):
+        try:
+            if (proc.info.get("name") or "").lower() == target and proc.info["pid"] not in (0, 4, os.getpid()):
+                proc.terminate()
+                killed += 1
+        except Exception as exc:
+            errors.append(str(exc))
+    return jsonify({"success": True, "killed_count": killed, "errors": errors})
+
+
+def _collect_local_services() -> list[dict[str, Any]]:
+    """Report running DesktopWidgets apps plus any user-configured local_services."""
+    configured = SYNC_CONFIG.get("local_services") or []
+    entries = list(configured) if configured else [
+        {"id": "DesktopMonitor", "name": "Desktop Monitor", "match": "desktopmonitor"},
+        {"id": "TodoWidget", "name": "To-Do Widget", "match": "todowidget"},
+        {"id": "UsageMonitor", "name": "Usage Monitor", "match": "usagemonitor"},
+    ]
+    running_cmds: list[str] = []
+    for proc in psutil.process_iter(["name", "cmdline"]):
+        try:
+            running_cmds.append(
+                ((proc.info.get("name") or "") + " " + " ".join(proc.info.get("cmdline") or ())).lower()
+            )
+        except Exception:
+            continue
+
+    items: list[dict[str, Any]] = []
+    for entry in entries:
+        token = str(entry.get("match") or entry.get("name") or "").lower()
+        is_up = bool(token and any(token in cmd for cmd in running_cmds))
+        items.append({
+            "id": str(entry.get("id") or entry.get("name")),
+            "name": str(entry.get("name") or entry.get("id")),
+            "healthy": is_up,
+            "status_label": "RUNNING" if is_up else "STOPPED",
+            "restartable": False,
+        })
+    return items
+
+
+@app.route("/api/services", methods=["GET"])
+def api_services():
+    local_items = _collect_local_services()
+    remotes_payload: dict[str, Any] = {}
+    for host_cfg in _configured_remote_hosts():
+        units = [u for u in (host_cfg.get("services") or []) if isinstance(u, dict) and u.get("unit")]
+        if not units:
+            continue
+        unit_names = [str(u["unit"]) for u in units]
+        try:
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            res = subprocess.run(
+                [
+                    "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3",
+                    "-o", "StrictHostKeyChecking=accept-new",
+                    str(host_cfg["ssh_target"]),
+                    "systemctl is-active " + " ".join(unit_names) + "; true",
+                ],
+                capture_output=True, text=True, timeout=5.0, creationflags=creationflags,
+            )
+            states = [ln.strip().lower() for ln in (res.stdout or "").splitlines() if ln.strip()]
+            if res.returncode != 0 or len(states) < len(units):
+                raise RuntimeError((res.stderr or "ssh failed").strip()[:120])
+            ritems = [
+                {
+                    "id": f"remote:{host_cfg['id']}:{u['unit']}",
+                    "name": str(u.get("name") or u["unit"]),
+                    "healthy": st == "active",
+                    "status_label": st.upper(),
+                    "restartable": bool(u.get("restartable", False)),
+                }
+                for u, st in zip(units, states)
+            ]
+            remotes_payload[str(host_cfg["id"])] = {
+                "host": str(host_cfg.get("name") or host_cfg["id"]),
+                "reachable": True,
+                "services": ritems,
+                "healthy_count": sum(1 for i in ritems if i["healthy"]),
+                "total_count": len(ritems),
+            }
+        except Exception as exc:
+            remotes_payload[str(host_cfg["id"])] = {
+                "host": str(host_cfg.get("name") or host_cfg["id"]),
+                "reachable": False,
+                "error": str(exc)[:120],
+                "services": [],
+                "healthy_count": 0,
+                "total_count": len(units),
+            }
+
+    return jsonify({
+        "host": socket.gethostname(),
+        "services": local_items,
+        "healthy_count": sum(1 for i in local_items if i["healthy"]),
+        "total_count": len(local_items),
+        "remotes": remotes_payload,
+        "checked_at": datetime.datetime.now().isoformat(),
+    })
+
+
+# ---------------------------------------------------------------------------
+# To-Do & SMART Goals Routes
+# ---------------------------------------------------------------------------
+
+def _todo_manager():
+    if TodoListManager is None:
+        return None
+    SUITE_TODO_PATH.parent.mkdir(parents=True, exist_ok=True)
+    return TodoListManager(file_path=str(SUITE_TODO_PATH), backup_path=str(SUITE_TODO_BAK))
+
+
+def _goals_manager():
+    if GoalsManager is None:
+        return None
+    SUITE_GOALS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    return GoalsManager(file_path=str(SUITE_GOALS_PATH), backup_path=str(SUITE_GOALS_BAK))
+
+
+@app.route("/api/todo", methods=["GET"])
+def api_get_todo():
+    mgr = _todo_manager()
+    if mgr is None:
+        return jsonify({"tasks": [], "count": 0, "open_count": 0, "warning": "todo-widget unavailable"})
+    items, trailing = mgr.read_items()
+    tasks = [{"id": it.index, "text": it.text, "done": it.is_done, "date": it.added_date} for it in items]
+    return jsonify({
+        "tasks": tasks,
+        "trailing_notes": trailing,
+        "count": len(tasks),
+        "open_count": sum(1 for t in tasks if not t["done"]),
+    })
+
+
+@app.route("/api/todo/add", methods=["POST"])
+def api_add_todo():
+    mgr = _todo_manager()
+    if mgr is None:
+        return jsonify({"error": "todo-widget unavailable"}), 503
+    req = request.get_json(silent=True) or {}
+    text = str(req.get("text") or "").strip()
+    if not text:
+        return jsonify({"error": "Task text cannot be empty"}), 400
+    mgr.create_backup()
+    it = mgr.add_item(text)
+    return jsonify({"success": True, "added": {"id": it.index, "text": it.text, "done": it.is_done, "date": it.added_date}})
+
+
+@app.route("/api/todo/toggle", methods=["POST"])
+def api_toggle_todo():
+    mgr = _todo_manager()
+    if mgr is None:
+        return jsonify({"error": "todo-widget unavailable"}), 503
+    req = request.get_json(silent=True) or {}
+    try:
+        item_id = int(req.get("id"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid task id"}), 400
+    mgr.create_backup()
+    items, trailing = mgr.read_items()
+    for it in items:
+        if it.index == item_id:
+            it.is_done = bool(req["done"]) if "done" in req else not it.is_done
+            mgr.save_items(items, trailing_lines=trailing)
+            return jsonify({"success": True, "item": {"id": it.index, "text": it.text, "done": it.is_done, "date": it.added_date}})
+    return jsonify({"error": f"Task #{item_id} not found"}), 404
+
+
+@app.route("/api/todo/edit", methods=["POST"])
+def api_edit_todo():
+    mgr = _todo_manager()
+    if mgr is None:
+        return jsonify({"error": "todo-widget unavailable"}), 503
+    req = request.get_json(silent=True) or {}
+    text = str(req.get("text") or "").strip()
+    try:
+        item_id = int(req.get("id"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid task id"}), 400
+    if not text:
+        return jsonify({"error": "Task text cannot be empty"}), 400
+    mgr.create_backup()
+    items, trailing = mgr.read_items()
+    for it in items:
+        if it.index == item_id:
+            it.text = text
+            mgr.save_items(items, trailing_lines=trailing)
+            return jsonify({"success": True, "item": {"id": it.index, "text": it.text, "done": it.is_done, "date": it.added_date}})
+    return jsonify({"error": f"Task #{item_id} not found"}), 404
+
+
+@app.route("/api/todo/delete", methods=["POST"])
+def api_delete_todo():
+    mgr = _todo_manager()
+    if mgr is None:
+        return jsonify({"error": "todo-widget unavailable"}), 503
+    req = request.get_json(silent=True) or {}
+    try:
+        item_id = int(req.get("id"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid task id"}), 400
+    mgr.create_backup()
+    if mgr.remove_item(item_id):
+        return jsonify({"success": True, "removed_id": item_id})
+    return jsonify({"error": f"Task #{item_id} not found"}), 404
+
+
+@app.route("/api/goals", methods=["GET"])
+def api_get_goals():
+    gmgr = _goals_manager()
+    if gmgr is None:
+        return jsonify({"goals": [], "count": 0})
+    goals = sorted(
+        (g for g in gmgr.load_goals() if g.status != "done"),
+        key=lambda g: (g.priority, g.created, g.id),
+    )
+    out = [
+        {
+            "id": g.id,
+            "title": g.title,
+            "target": g.target,
+            "deadline": g.deadline,
+            "priority": g.priority,
+            "progress_pct": round(100 * sum(1 for s in g.steps if s.done) / len(g.steps)) if g.steps else 0,
+            "steps": [{"number": idx, "text": s.text, "done": s.done, "done_date": s.done_date} for idx, s in enumerate(g.steps, start=1)],
+        }
+        for g in goals
+    ]
+    return jsonify({"goals": out, "count": len(out)})
+
+
+@app.route("/api/goals/toggle-step", methods=["POST"])
+def api_toggle_goal_step():
+    gmgr = _goals_manager()
+    if gmgr is None:
+        return jsonify({"error": "todo-widget unavailable"}), 503
+    req = request.get_json(silent=True) or {}
+    goal_id = str(req.get("goal_id") or "").strip()
+    try:
+        step_num = int(req.get("step_number"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid step_number"}), 400
+    goals = gmgr.load_goals()
+    for g in goals:
+        if g.id == goal_id and 1 <= step_num <= len(g.steps):
+            step = g.steps[step_num - 1]
+            step.done = not step.done
+            step.done_date = datetime.date.today().isoformat() if step.done else None
+            gmgr.save_goals(goals)
+            return jsonify({"success": True, "done": step.done})
+    return jsonify({"error": "Goal or step not found"}), 404
+
+
+# ---------------------------------------------------------------------------
+# Usage Monitor & Shared Widget Background Routes
+# ---------------------------------------------------------------------------
+
+@app.route("/api/usage-monitor", methods=["GET"])
+def api_get_usage():
+    if _wc_collect_rows is None or _usage_cache is None:
+        return jsonify({"rows": [], "credits": [], "favourites": [], "warning": "usage-monitor unavailable"})
+    force = request.args.get("force", "false").lower() == "true"
+    rows = _wc_collect_rows(cache=_usage_cache, force=force)
+    cfg = load_usage_config() if load_usage_config else {}
+    favs = list(cfg.get("favourites") or [])
+    credits = build_credit_rows(rows)
+    payload_rows = [
+        {
+            "provider": r.provider,
+            "provider_label": getattr(r, "provider_label", r.provider),
+            "model_id": r.model_id,
+            "display_name": model_display_row(r),
+            "star_key": f"{r.provider}:{r.model_id}",
+            "percent_used": r.percent_used,
+            "reset_text": format_reset_countdown(r.resets_at) or r.reset_text or r.reason or "",
+            "status": r.status,
+            "compact": is_compact_row(r),
+            "header_window": is_header_window_row(r),
+            "inline_metrics": uses_inline_metrics(r),
+        }
+        for r in rows
+    ]
+    credit_items = [
+        {
+            "provider": c.provider,
+            "label": getattr(c, "provider_label", c.provider),
+            "balance_usd": getattr(c, "credit_balance_usd", None),
+            "reason": c.reason or "",
+        }
+        for c in credits
+    ]
+    return jsonify({
+        "rows": payload_rows,
+        "credits": credit_items,
+        "favourites": favs,
+        "summaries": build_provider_summaries(rows),
+    })
+
+
+@app.route("/api/widget-background", methods=["GET", "POST"])
+def api_widget_background():
+    default_bg = {
+        "blur_radius": 3.5,
+        "dark_tint": 28,
+        "brightness": 92,
+        "saturation": 95,
+        "image_path": "",
+    }
+    if request.method == "GET":
+        if SUITE_BG_CONFIG.is_file():
+            try:
+                data = json.loads(SUITE_BG_CONFIG.read_text(encoding="utf-8"))
+                return jsonify({**default_bg, **(data if isinstance(data, dict) else {})})
+            except Exception:
+                pass
+        return jsonify(default_bg)
+
+    req = request.get_json(silent=True) or {}
+    current = dict(default_bg)
+    if SUITE_BG_CONFIG.is_file():
+        try:
+            loaded = json.loads(SUITE_BG_CONFIG.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                current.update(loaded)
+        except Exception:
+            pass
+    for key in ("blur_radius", "dark_tint", "brightness", "saturation"):
+        if key in req:
+            current[key] = req[key]
+    SUITE_BG_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    SUITE_BG_CONFIG.write_text(json.dumps(current, indent=2), encoding="utf-8")
+    return jsonify({"success": True, **current})
+
+
+# ---------------------------------------------------------------------------
+# Static Mobile Web App / PWA Hosting
+# ---------------------------------------------------------------------------
+
+@app.route("/", defaults={"path": ""})
+@app.route("/<path:path>")
+def serve_web_app(path: str):
+    if not WEB_DIR.is_dir():
+        return "Web app directory not found.", 404
+    target = WEB_DIR / path
+    if path and target.is_file():
+        return send_from_directory(str(WEB_DIR), path)
+    return send_from_directory(str(WEB_DIR), "index.html")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Desktop Widgets Mobile Companion Sync Server")
+    parser.add_argument("--host", default="0.0.0.0", help="Bind address (default: 0.0.0.0)")
+    parser.add_argument("--port", type=int, default=SERVER_PORT, help="Listen port (default: 8888)")
+    args = parser.parse_args()
+
+    get_poller()
+    ips = get_network_ips()
+    print("================================================================")
+    print("  Desktop Widgets — Mobile Companion Sync Server")
+    print(f"  Host:             {socket.gethostname()}")
+    print(f"  Listening on:     http://{args.host}:{args.port}")
+    if ips.get("lan"):
+        print(f"  Local Wi-Fi URL:  http://{ips['lan']}:{args.port}")
+    if ips.get("tailscale"):
+        print(f"  Tailscale URL:    http://{ips['tailscale']}:{args.port}")
+    if WIDGET_SYNC_TOKEN:
+        print("  Auth:             Bearer token enabled")
+    print("================================================================")
+    app.run(host=args.host, port=args.port, debug=False, threaded=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

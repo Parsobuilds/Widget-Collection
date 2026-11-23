@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#0d1117">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Desktop Widgets</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <!-- Header Bar -->
+  <header class="app-header">
+    <div class="header-left">
+      <div class="app-logo">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+          <line x1="8" y1="21" x2="16" y2="21"></line>
+          <line x1="12" y1="17" x2="12" y2="21"></line>
+        </svg>
+      </div>
+      <div class="header-titles">
+        <span class="app-title">Desktop Widgets</span>
+        <div class="connection-badge" id="connBadge" onclick="openSettingsModal()">
+          <span class="status-dot online"></span>
+          <span class="status-text" id="connText">Connecting...</span>
+        </div>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button class="icon-btn" id="refreshBtn" title="Refresh data" onclick="manualRefresh()">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"></path>
+        </svg>
+      </button>
+      <button class="icon-btn" title="Settings & Sync" onclick="openSettingsModal()">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Offline / Syncing Notice Banner -->
+  <div class="sync-banner" id="syncBanner" style="display: none;">
+    <span id="syncBannerText">Reconnecting to PC...</span>
+    <button class="retry-btn" onclick="checkConnection()">Retry</button>
+  </div>
+
+  <!-- Main Content Screens -->
+  <main class="app-body">
+
+    <!-- SCREEN 1: DESKTOP MONITOR -->
+    <section class="screen-view active" id="screenDesktop">
+      <!-- Optional Multi-Machine Switcher (auto-shown when remote_hosts are configured) -->
+      <div class="machine-tab-bar" id="machineTabBar" role="tablist" aria-label="Target machine" style="display: none;"></div>
+
+      <div class="sub-nav">
+        <button class="sub-tab active" onclick="switchDesktopSubtab('hardware')">Hardware</button>
+        <button class="sub-tab" onclick="switchDesktopSubtab('processes')">Processes</button>
+        <button class="sub-tab" onclick="switchDesktopSubtab('history')">History Log</button>
+      </div>
+
+      <!-- Subtab: Hardware -->
+      <div class="subtab-pane active" id="paneHardware">
+        <div class="metrics-grid">
+          <div class="metric-card">
+            <div class="metric-header">
+              <span class="metric-title">CPU</span>
+              <span class="metric-temp" id="cpuTemp">--°C</span>
+            </div>
+            <div class="metric-val" id="cpuPct">0%</div>
+            <div class="progress-bar-bg">
+              <div class="progress-bar-fill cyan" id="cpuBar" style="width: 0%"></div>
+            </div>
+            <div class="metric-sub" id="cpuName">Detecting...</div>
+          </div>
+
+          <div class="metric-card">
+            <div class="metric-header">
+              <span class="metric-title">GPU</span>
+              <span class="metric-temp" id="gpuTemp">--°C</span>
+            </div>
+            <div class="metric-val" id="gpuPct">--%</div>
+            <div class="progress-bar-bg">
+              <div class="progress-bar-fill purple" id="gpuBar" style="width: 0%"></div>
+            </div>
+            <div class="metric-sub" id="gpuName">GPU</div>
+            <div class="metric-sub" id="gpuVram" style="margin-top: 2px; color: var(--accent-purple);">VRAM --</div>
+          </div>
+
+          <div class="metric-card full-width">
+            <div class="metric-header">
+              <span class="metric-title">RAM MEMORY</span>
+              <span class="metric-temp" id="ramDetail">0 / 0 GB</span>
+            </div>
+            <div class="metric-val" id="ramPct">0%</div>
+            <div class="progress-bar-bg">
+              <div class="progress-bar-fill green" id="ramBar" style="width: 0%"></div>
+            </div>
+            <div class="metric-sub" id="ramSub">System Physical Memory</div>
+          </div>
+        </div>
+
+        <div class="section-card">
+          <div class="card-title-row">
+            <span class="card-title">Storage Drives</span>
+          </div>
+          <div class="disks-container" id="disksList">
+            <div class="loading-shimmer">Reading drive partitions...</div>
+          </div>
+        </div>
+
+        <div class="section-card">
+          <div class="card-title-row">
+            <span class="card-title">System Status</span>
+            <span class="badge online" id="pcStatusBadge">Desktop</span>
+          </div>
+          <div class="specs-list">
+            <div class="spec-row">
+              <span class="spec-label">Host Machine</span>
+              <span class="spec-val" id="hostVal">--</span>
+            </div>
+            <div class="spec-row" id="uptimeRow" style="display: none;">
+              <span class="spec-label">Uptime</span>
+              <span class="spec-val" id="uptimeVal">--</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-label">Local Wi-Fi IP</span>
+              <span class="spec-val ip-value" id="lanIpVal" onclick="peekIpValue()">--</span>
+            </div>
+            <div class="spec-row" id="tailscaleRow">
+              <span class="spec-label">Tailscale IP</span>
+              <span class="spec-val ip-value" id="tailscaleIpVal" onclick="peekIpValue()">--</span>
+            </div>
+            <div class="spec-row ip-privacy-row">
+              <label class="ip-privacy-label" for="blurIpsCheckbox">
+                <input type="checkbox" id="blurIpsCheckbox" class="ip-checkbox" onchange="toggleIpBlur(this.checked)">
+                <span class="custom-tick-box">
+                  <svg class="tick-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12"></polyline>
+                  </svg>
+                </span>
+                <span class="ip-privacy-text">Blur IP addresses</span>
+              </label>
+              <span class="ip-privacy-hint" id="ipPrivacyHint">Visible</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="section-card" id="servicesCard">
+          <div class="card-title-row">
+            <span class="card-title">Services &amp; Widgets</span>
+            <span class="badge online" id="servicesSummaryBadge">--/--</span>
+          </div>
+          <div class="services-list" id="servicesList">
+            <div class="loading-shimmer">Checking services...</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Subtab: Processes -->
+      <div class="subtab-pane" id="paneProcesses">
+        <div class="section-card" id="containersCard" style="display: none;">
+          <div class="card-title-row">
+            <span class="card-title">Docker Containers</span>
+            <span class="badge online" id="containersCountBadge">0 Running</span>
+          </div>
+          <div class="containers-list" id="containersList"></div>
+        </div>
+        <div class="proc-search-row">
+          <input type="text" class="search-input" id="procSearchInput" placeholder="Filter processes..." oninput="renderProcesses()">
+        </div>
+        <div class="procs-list" id="procsList">
+          <div class="loading-shimmer">Scanning processes...</div>
+        </div>
+      </div>
+
+      <!-- Subtab: History Log -->
+      <div class="subtab-pane" id="paneHistory">
+        <div class="section-card">
+          <div class="card-title-row">
+            <span class="card-title">Hardware History</span>
+          </div>
+          <div class="history-table-wrapper" id="historyTableWrapper">
+            <div class="loading-shimmer">Reading recorded logs...</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 2: TO-DO & SMART GOALS -->
+    <section class="screen-view" id="screenTodo">
+      <div class="sub-nav">
+        <button class="sub-tab active" onclick="switchTodoSubtab('tasks')">Tasks <span class="tab-count-badge" id="tasksCountBadge">0</span></button>
+        <button class="sub-tab" onclick="switchTodoSubtab('goals')">SMART Goals <span class="tab-count-badge" id="goalsCountBadge">0</span></button>
+      </div>
+
+      <div class="subtab-pane active" id="paneTasks">
+        <div class="add-task-bar">
+          <input type="text" id="newTaskInput" placeholder="Add a new task..." onkeydown="if(event.key==='Enter') addTask()">
+          <button class="add-btn" onclick="addTask()">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+              <line x1="12" y1="5" x2="12" y2="19"></line>
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+            </svg>
+          </button>
+        </div>
+        <div class="todo-list-container" id="tasksList">
+          <div class="loading-shimmer">Loading To-Do list...</div>
+        </div>
+      </div>
+
+      <div class="subtab-pane" id="paneGoals">
+        <div class="goals-list-container" id="goalsList">
+          <div class="loading-shimmer">Loading SMART Goals...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 3: USAGE MONITOR -->
+    <section class="screen-view" id="screenUsage">
+      <div class="sub-nav">
+        <button class="sub-tab active" onclick="switchUsageSubtab('all')">All Models</button>
+        <button class="sub-tab" onclick="switchUsageSubtab('credits')">Credits</button>
+      </div>
+      <div class="subtab-pane active" id="paneUsageAll">
+        <div class="models-list" id="modelsList">
+          <div class="loading-shimmer">Fetching AI usage quotas...</div>
+        </div>
+      </div>
+      <div class="subtab-pane" id="paneUsageCredits">
+        <div class="credits-cards-grid" id="creditsList">
+          <div class="loading-shimmer">Reading balances &amp; credits...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 4: WIDGET CONTROLS -->
+    <section class="screen-view" id="screenControls">
+      <div class="section-card">
+        <div class="card-title-row">
+          <span class="card-title">Desktop Widget Frosted Glass</span>
+        </div>
+        <p class="card-desc">Adjust blur, dark tint, brightness, and saturation live on your desktop widgets.</p>
+
+        <div class="controls-subtitle">Visual Presets</div>
+        <div class="presets-row">
+          <button class="preset-btn" onclick="applyPreset('crisp')">Crisp</button>
+          <button class="preset-btn" onclick="applyPreset('subtle')">Subtle</button>
+          <button class="preset-btn" onclick="applyPreset('soft')">Soft</button>
+          <button class="preset-btn" onclick="applyPreset('frost')">Frost</button>
+          <button class="preset-btn" onclick="applyPreset('dark')">Dark</button>
+        </div>
+
+        <div class="slider-group">
+          <div class="slider-header"><span>Blur Radius</span><span id="valBlur">3.5 px</span></div>
+          <input type="range" min="0" max="25" step="0.5" value="3.5" id="sliderBlur" oninput="updateSliderLabel('valBlur', this.value + ' px')" onchange="applyCustomSliders()">
+        </div>
+        <div class="slider-group">
+          <div class="slider-header"><span>Dark Tint Opacity</span><span id="valTint">28 %</span></div>
+          <input type="range" min="0" max="90" step="1" value="28" id="sliderTint" oninput="updateSliderLabel('valTint', this.value + ' %')" onchange="applyCustomSliders()">
+        </div>
+        <div class="slider-group">
+          <div class="slider-header"><span>Brightness</span><span id="valBright">92 %</span></div>
+          <input type="range" min="50" max="120" step="1" value="92" id="sliderBright" oninput="updateSliderLabel('valBright', this.value + ' %')" onchange="applyCustomSliders()">
+        </div>
+        <div class="slider-group">
+          <div class="slider-header"><span>Saturation</span><span id="valSat">95 %</span></div>
+          <input type="range" min="50" max="150" step="1" value="95" id="sliderSat" oninput="updateSliderLabel('valSat', this.value + ' %')" onchange="applyCustomSliders()">
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Bottom Navigation Bar -->
+  <nav class="app-nav">
+    <button class="nav-item active" onclick="switchScreen('Desktop')">
+      <div class="nav-icon">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+          <line x1="8" y1="21" x2="16" y2="21"></line>
+          <line x1="12" y1="17" x2="12" y2="21"></line>
+        </svg>
+      </div>
+      <span class="nav-label">Desktop</span>
+    </button>
+    <button class="nav-item" onclick="switchScreen('Todo')">
+      <div class="nav-icon">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 11l3 3L22 4"></path>
+          <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
+        </svg>
+      </div>
+      <span class="nav-label">To-Do</span>
+    </button>
+    <button class="nav-item" onclick="switchScreen('Usage')">
+      <div class="nav-icon">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+        </svg>
+      </div>
+      <span class="nav-label">Usage</span>
+    </button>
+    <button class="nav-item" onclick="switchScreen('Controls')">
+      <div class="nav-icon">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line>
+          <line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line>
+          <line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line>
+          <line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line>
+        </svg>
+      </div>
+      <span class="nav-label">Controls</span>
+    </button>
+  </nav>
+
+  <!-- Settings / Connection Modal -->
+  <div class="modal-overlay" id="settingsModal" style="display: none;">
+    <div class="modal-card">
+      <div class="modal-title">Connection &amp; Sync Settings</div>
+      <div class="form-group">
+        <label class="form-label">PC Sync Server URL:</label>
+        <input type="text" class="modal-input" id="serverHostInput" placeholder="http://192.168.1.x:8888">
+      </div>
+      <div class="quick-hosts-row" id="quickHostsRow"></div>
+      <div class="form-group" style="margin-top: 12px;">
+        <label class="form-label">API Token (optional, if enabled on PC):</label>
+        <input type="password" class="modal-input" id="apiTokenInput" placeholder="Leave blank if no token set">
+      </div>
+      <div class="form-group" style="margin-top: 12px;">
+        <label class="form-label">Polling Interval:</label>
+        <select class="modal-select" id="pollIntervalSelect">
+          <option value="1500">Fast (1.5s)</option>
+          <option value="3000" selected>Normal (3.0s)</option>
+          <option value="6000">Battery Saver (6.0s)</option>
+        </select>
+      </div>
+      <div class="modal-buttons">
+        <button class="btn btn-secondary" onclick="closeSettingsModal()">Close</button>
+        <button class="btn btn-primary" onclick="saveSettings()">Save &amp; Connect</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="appToast"></div>
+  <script src="js/app.js"></script>
+</body>
+</html>

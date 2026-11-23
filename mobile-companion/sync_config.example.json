@@ -1,0 +1,36 @@
+{
+  "port": 8888,
+  "token": "",
+  "allowed_hostnames": [],
+  "local_services": [
+    {
+      "id": "DesktopMonitor",
+      "name": "Desktop Monitor",
+      "match": "desktopmonitor"
+    },
+    {
+      "id": "TodoWidget",
+      "name": "To-Do Widget",
+      "match": "todowidget"
+    },
+    {
+      "id": "UsageMonitor",
+      "name": "Usage Monitor",
+      "match": "usagemonitor"
+    }
+  ],
+  "remote_hosts": [
+    {
+      "id": "homelab",
+      "name": "homelab",
+      "ssh_target": "user@192.168.1.50",
+      "services": [
+        {
+          "unit": "docker.service",
+          "name": "Docker",
+          "restartable": false
+        }
+      ]
+    }
+  ]
+}
