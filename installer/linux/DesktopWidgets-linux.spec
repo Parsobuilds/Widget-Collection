@@ -55,10 +55,18 @@ monitor, monitor_exe = widget(
      "PIL.ImageDraw", "PIL.ImageFilter", "PIL.ImageEnhance"],
     [],
 )
+companion_source = ROOT / "mobile-companion"
+companion, companion_exe = widget(
+    "CompanionServer", "mobile-companion", "sync_server.py",
+    ["flask", "werkzeug", "jinja2", "markupsafe", "itsdangerous", "click",
+     "blinker", "segno", "psutil", "pynvml", "todo_manager", "goals_manager",
+     "provider_config", "cache", "models", "usage_monitor"] + KEYRING_LINUX,
+    [(str(companion_source / "www"), "mobile_www")],
+)
 # Each EXE keeps its own PYZ. COLLECT deduplicates the shared binaries into one _internal.
 gui = COLLECT(
-    todo_exe, usage_exe, monitor_exe,
+    todo_exe, usage_exe, monitor_exe, companion_exe,
     todo.binaries, todo.datas, usage.binaries, usage.datas,
-    monitor.binaries, monitor.datas,
+    monitor.binaries, monitor.datas, companion.binaries, companion.datas,
     strip=False, upx=False, name="DesktopWidgets",
 )

@@ -37,7 +37,7 @@ LHM_DLLS = (
     "System.Text.Encodings.Web.dll", "System.Text.Json.dll",
     "System.Threading.AccessControl.dll", "System.Threading.Tasks.Extensions.dll",
 )
-APPS = ("TodoWidget", "UsageMonitor", "DesktopMonitor", "CpuTempHelper")
+APPS = ("TodoWidget", "UsageMonitor", "DesktopMonitor", "CompanionServer", "CpuTempHelper")
 
 
 def run(command: list[str], cwd: Path = PROJECT,
@@ -59,7 +59,7 @@ def ensure_venv() -> None:
         run([sys.executable, "-m", "venv", str(VENV)])
     probe = subprocess.run(
         [str(venv_python()), "-c",
-         "import PySide6, keyring, clr, PyInstaller, PIL, psutil, pynvml, wmi, win32api"],
+         "import PySide6, keyring, clr, PyInstaller, PIL, psutil, pynvml, wmi, win32api, flask, segno"],
         cwd=PROJECT, capture_output=True,
     )
     if probe.returncode:
@@ -70,7 +70,7 @@ def ensure_venv() -> None:
 def run_tests() -> None:
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
     for folder, suite in (("todo-widget", "app"), ("usage-monitor", "tests"),
-                          ("desktop-monitor", "tests")):
+                          ("desktop-monitor", "tests"), ("mobile-companion", "tests")):
         run([str(venv_python()), "-m", "unittest", "discover", "-s", suite,
              "-p", "test_*.py"], cwd=PROJECT / folder, env=env)
 
@@ -128,7 +128,7 @@ def write_version_info(version: str) -> None:
 
 def verify_apps() -> None:
     """Smoke-test frozen programs using isolated, empty user data folders."""
-    required = [DIST / "DesktopWidgets" / f"{app}.exe" for app in APPS[:3]]
+    required = [DIST / "DesktopWidgets" / f"{app}.exe" for app in APPS[:4]]
     required.append(DIST / "CpuTempHelper" / "CpuTempHelper.exe")
     required.extend(DIST / "CpuTempHelper" / "lhm" / name for name in LHM_DLLS)
     for path in required:
@@ -141,7 +141,7 @@ def verify_apps() -> None:
             folder = root / name
             folder.mkdir()
             env[name] = str(folder)
-        for exe in required[:4]:
+        for exe in required[:5]:
             run([str(exe), "--selftest"], env=env)
 
 
@@ -194,7 +194,8 @@ def clean() -> None:
 
 # ---------------------------------------------------------------- Linux path
 # Everything in this block runs only with --linux on Linux; the Windows path is untouched.
-LINUX_BINARIES = ("TodoWidget", "UsageMonitor", "DesktopMonitor")
+LINUX_BINARIES = ("TodoWidget", "UsageMonitor", "DesktopMonitor", "CompanionServer")
+LINUX_GUI_BINARIES = ("TodoWidget", "UsageMonitor", "DesktopMonitor")
 # Qt's X11 (xcb) plugin needs these. PyInstaller bundles them only when the build machine
 # has them, and without them the widgets cannot start on an X11 session.
 LINUX_XCB_LIBRARIES = ("libxcb-cursor.so.0", "libxcb-icccm.so.4", "libxcb-image.so.0",
@@ -220,7 +221,7 @@ def ensure_venv_linux() -> None:
             raise RuntimeError("Python 3.12 is required. Install python3.12 (or uv) and try again.")
     probe = subprocess.run(
         [str(linux_python()), "-c",
-         "import PySide6, keyring, secretstorage, PyInstaller, PIL, psutil, pynvml"],
+         "import PySide6, keyring, secretstorage, PyInstaller, PIL, psutil, pynvml, flask, segno"],
         cwd=PROJECT, capture_output=True,
     )
     if probe.returncode:
@@ -239,7 +240,8 @@ def run_tests_linux() -> None:
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
     total = 0
     for folder, suite in (("todo-widget", "app"), ("usage-monitor", "tests"),
-                          ("desktop-monitor", "tests"), ("installer/linux", "tests")):
+                          ("desktop-monitor", "tests"), ("mobile-companion", "tests"),
+                          ("installer/linux", "tests")):
         command = [str(linux_python()), "-m", "unittest", "discover", "-s", suite,
                    "-p", "test_*.py"]
         print("+", " ".join(command), flush=True)
@@ -262,7 +264,8 @@ def make_icons_linux() -> None:
     folder = BUILD / "linux_icons"
     folder.mkdir(parents=True, exist_ok=True)
     sources = {"todo": PROJECT / "todo-widget" / "app" / "todo_icon.png",
-               "usage": BUILD / "usage_icon.ico", "desktop": BUILD / "monitor_icon.ico"}
+               "usage": BUILD / "usage_icon.ico", "desktop": BUILD / "monitor_icon.ico",
+               "companion": PROJECT / "mobile-companion" / "www" / "img" / "app_icon.png"}
     # Pillow lives in the build venv, not in the Python running build.py, so the
     # conversion runs there too (a clean CI runner has no system Pillow).
     convert = ("import sys\n"
@@ -299,7 +302,7 @@ def verify_linux_apps() -> None:
                        QT_QPA_PLATFORM="offscreen")
             env.pop("XDG_RUNTIME_DIR", None)
             run([str(bundle / name), "--selftest"], env=env)
-            if not list(config.rglob("selftest_card.png")):
+            if name in LINUX_GUI_BINARIES and not list(config.rglob("selftest_card.png")):
                 raise RuntimeError(f"{name} --selftest wrote no selftest_card.png")
 
 

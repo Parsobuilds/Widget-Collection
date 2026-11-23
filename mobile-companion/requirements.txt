@@ -1,4 +1,5 @@
 flask>=3.0.0
 psutil>=6.0.0
+segno>=1.6.0
 # Optional for NVIDIA GPU metrics (falls back to nvidia-smi if omitted):
 # nvidia-ml-py>=12.560.0

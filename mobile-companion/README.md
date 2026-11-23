@@ -25,11 +25,13 @@ Monitor and control your Desktop Widgets from any phone on your local Wi-Fi or T
    python sync_server.py
    ```
 
-   It automatically detects your hostname, local Wi-Fi IP, and Tailscale IP (if installed) and prints the URLs to open on your phone.
+   It automatically detects your hostname, local Wi-Fi IP, and Tailscale IP (if installed), prints a **scannable terminal QR code**, and hosts a `/pair` QR page.
 
 3. **Open on your phone:**
-   - Visit the printed `http://<your-ip>:8888` URL in Chrome or Safari.
-   - Use **Add to Home Screen** to install it as a full-screen app (PWA).
+   - Scan the terminal QR code (or open `http://<your-ip>:8888/pair` on your PC) to jump straight into the app.
+   - Use **Add to Home Screen** in Chrome or Safari to install it as a full-screen PWA, or download the Android APK from the GitHub Releases page (built automatically by `.github/workflows/build-android.yml`).
+
+*Prefer no Python?* Tick **Mobile Companion Server** during the Windows (`DesktopWidgets-Setup.exe`) or Linux (`./install.sh --components todo,usage,desktop,companion`) installation to install the standalone `CompanionServer` executable.
 
 ## Optional: Configuration & Remote Linux Hosts
 

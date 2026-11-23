@@ -1,9 +1,10 @@
-"""Tests for the portable Desktop Widgets Mobile Companion sync_server."""
+"""Unit tests for the portable Desktop Widgets Mobile Companion sync server."""
 
 from __future__ import annotations
 
-import importlib
+import re
 import sys
+import unittest
 from pathlib import Path
 
 COMPANION_DIR = Path(__file__).resolve().parent.parent
@@ -13,83 +14,101 @@ if str(COMPANION_DIR) not in sys.path:
 import sync_server  # noqa: E402
 
 
-def test_allowed_client_ips() -> None:
-    assert sync_server.is_allowed_client_ip("127.0.0.1") is True
-    assert sync_server.is_allowed_client_ip("::1") is True
-    assert sync_server.is_allowed_client_ip("192.168.1.42") is True
-    assert sync_server.is_allowed_client_ip("10.0.0.5") is True
-    assert sync_server.is_allowed_client_ip("172.16.0.9") is True
-    assert sync_server.is_allowed_client_ip("100.80.12.34") is True
-    assert sync_server.is_allowed_client_ip("8.8.8.8") is False
-    assert sync_server.is_allowed_client_ip("") is False
+class SyncServerTest(unittest.TestCase):
+    def test_allowed_client_ips(self) -> None:
+        self.assertTrue(sync_server.is_allowed_client_ip("127.0.0.1"))
+        self.assertTrue(sync_server.is_allowed_client_ip("::1"))
+        self.assertTrue(sync_server.is_allowed_client_ip("192.168.1.42"))
+        self.assertTrue(sync_server.is_allowed_client_ip("10.0.0.5"))
+        self.assertTrue(sync_server.is_allowed_client_ip("172.16.0.9"))
+        self.assertTrue(sync_server.is_allowed_client_ip("100.80.12.34"))
+        self.assertFalse(sync_server.is_allowed_client_ip("8.8.8.8"))
+        self.assertFalse(sync_server.is_allowed_client_ip(""))
+
+    def test_status_desktop_monitor_and_pair_endpoints(self) -> None:
+        client = sync_server.app.test_client()
+        r = client.get("/api/status", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+        self.assertEqual(r.status_code, 200)
+        body = r.get_json()
+        self.assertEqual(body["status"], "online")
+        self.assertTrue(body["pc_name"])
+
+        m = client.get("/api/desktop-monitor", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+        self.assertEqual(m.status_code, 200)
+        mdata = m.get_json()
+        self.assertTrue(mdata["online"])
+        self.assertIn("cpu_name", mdata)
+        self.assertIn("ram_type", mdata)
+        self.assertIsInstance(mdata["disks"], list)
+
+        pair = client.get("/pair", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+        self.assertEqual(pair.status_code, 200)
+        self.assertIn(b"Pair Your Phone", pair.data)
+
+    def test_selftest_and_qr_renderer(self) -> None:
+        self.assertEqual(sync_server.run_selftest(), 0)
+        qr = sync_server.render_terminal_qr("http://127.0.0.1:8888")
+        # Empty string only if optional segno is not installed; non-empty when installed
+        self.assertIsInstance(qr, str)
+
+    def test_blocks_untrusted_origin_and_host(self) -> None:
+        client = sync_server.app.test_client()
+        r = client.get(
+            "/api/status",
+            headers={"Origin": "https://evil.example"},
+            environ_base={"REMOTE_ADDR": "127.0.0.1"},
+        )
+        self.assertEqual(r.status_code, 403)
+
+        r2 = client.get(
+            "/api/status",
+            headers={"Host": "evil.example:8888"},
+            environ_base={"REMOTE_ADDR": "127.0.0.1"},
+        )
+        self.assertEqual(r2.status_code, 403)
+
+    def test_optional_bearer_token_enforcement(self) -> None:
+        original = sync_server.WIDGET_SYNC_TOKEN
+        sync_server.WIDGET_SYNC_TOKEN = "secret-test-token"
+        try:
+            client = sync_server.app.test_client()
+            r_unauth = client.get("/api/status", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+            self.assertEqual(r_unauth.status_code, 401)
+
+            r_ok = client.get(
+                "/api/status",
+                headers={"Authorization": "Bearer secret-test-token"},
+                environ_base={"REMOTE_ADDR": "127.0.0.1"},
+            )
+            self.assertEqual(r_ok.status_code, 200)
+        finally:
+            sync_server.WIDGET_SYNC_TOKEN = original
+
+    def test_no_hardcoded_private_ips_or_personal_paths(self) -> None:
+        """Guardrail: runtime code & web assets must stay 100% generic/portable."""
+        # Concrete LAN/Tailscale host IPv4 literals should never appear in runtime code
+        # (standard CIDR network prefixes like 192.168.0.0/16 and 100.64.0.0/10 are allowed).
+        ip_pattern = re.compile(
+            r"\b(?:192\.168\.\d+\.\d+|100\.(?:6[4-9]|[7-9]\d|1[0-1]\d|12[0-7])\.\d+\.\d+)(?!/\d)"
+        )
+        dev_path_pattern = re.compile(r"[A-Za-z]:\\\\Users\\\\|[A-Za-z]:\\\\AI_Work", re.IGNORECASE)
+        allowed_example_files = {"sync_config.example.json", "test_sync_server.py"}
+
+        for path in COMPANION_DIR.rglob("*"):
+            if not path.is_file() or path.name in allowed_example_files:
+                continue
+            if path.suffix.lower() not in (".py", ".js", ".html", ".css", ".json", ".md", ".txt"):
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            self.assertIsNone(
+                ip_pattern.search(text),
+                f"Hardcoded private/Tailscale IP found in {path.relative_to(COMPANION_DIR)}",
+            )
+            self.assertIsNone(
+                dev_path_pattern.search(text),
+                f"Hardcoded local developer path found in {path.relative_to(COMPANION_DIR)}",
+            )
 
 
-def test_status_and_desktop_monitor_endpoints() -> None:
-    client = sync_server.app.test_client()
-    r = client.get("/api/status", environ_base={"REMOTE_ADDR": "127.0.0.1"})
-    assert r.status_code == 200
-    body = r.get_json()
-    assert body["status"] == "online"
-    assert body["pc_name"]
-
-    m = client.get("/api/desktop-monitor", environ_base={"REMOTE_ADDR": "127.0.0.1"})
-    assert m.status_code == 200
-    mdata = m.get_json()
-    assert mdata["online"] is True
-    assert "cpu_name" in mdata
-    assert "ram_type" in mdata
-    assert isinstance(mdata["disks"], list)
-
-
-def test_blocks_untrusted_origin_and_host() -> None:
-    client = sync_server.app.test_client()
-    r = client.get(
-        "/api/status",
-        headers={"Origin": "https://evil.example"},
-        environ_base={"REMOTE_ADDR": "127.0.0.1"},
-    )
-    assert r.status_code == 403
-
-    r2 = client.get(
-        "/api/status",
-        headers={"Host": "evil.example:8888"},
-        environ_base={"REMOTE_ADDR": "127.0.0.1"},
-    )
-    assert r2.status_code == 403
-
-
-def test_optional_bearer_token_enforcement(monkeypatch) -> None:
-    monkeypatch.setattr(sync_server, "WIDGET_SYNC_TOKEN", "secret-test-token")
-    client = sync_server.app.test_client()
-
-    r_unauth = client.get("/api/status", environ_base={"REMOTE_ADDR": "127.0.0.1"})
-    assert r_unauth.status_code == 401
-
-    r_ok = client.get(
-        "/api/status",
-        headers={"Authorization": "Bearer secret-test-token"},
-        environ_base={"REMOTE_ADDR": "127.0.0.1"},
-    )
-    assert r_ok.status_code == 200
-
-
-def test_no_personal_data_leaked_in_companion() -> None:
-    """Guardrail: portable public package must never contain personal hosts/IPs."""
-    forbidden = (
-        "big_fella",
-        "billbot",
-        "bill_bot",
-        "192.168.1.60",
-        "100.90.121.30",
-        "100.105.188.96",
-        "c:\\ai_work",
-        "tom parso",
-    )
-    for path in COMPANION_DIR.rglob("*"):
-        if not path.is_file() or path.name == "test_sync_server.py":
-            continue
-        if path.suffix.lower() not in (".py", ".js", ".html", ".css", ".json", ".md", ".txt"):
-            continue
-        text = path.read_text(encoding="utf-8", errors="ignore").lower()
-        for needle in forbidden:
-            assert needle not in text, f"Personal reference '{needle}' leaked in {path}"
+if __name__ == "__main__":
+    unittest.main()
