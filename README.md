@@ -14,6 +14,18 @@ Three frosted-glass widgets bring your tasks, AI usage and computer stats to you
 
 **Desktop Monitor** displays live CPU, GPU, RAM and disk metrics, with **LIVE**, **LOG** and **PROCS** tabs. It supports NVIDIA, AMD, Intel and integrated graphics. An optional CPU temperature sensor helper adds temperature readings when supported. In Settings you can customize the status indicator, drive visibility and background image.
 
+## Mobile Companion (Phone / PWA / Android)
+
+The [`mobile-companion`](mobile-companion/README.md) folder includes a cross-platform sync server and mobile web/PWA controller so you can check CPU/GPU/RAM/SSD-HDD metrics, To-Do tasks, SMART goals, AI usage quotas, and frosted-glass settings from any phone on your Wi-Fi or Tailscale network — plus optional multi-machine SSH monitoring for Linux servers.
+
+```text
+cd mobile-companion
+pip install -r requirements.txt
+python sync_server.py
+```
+
+Open the printed URL (`http://<your-ip>:8888`) on your phone and use **Add to Home Screen**, or package it as an Android APK with Capacitor. See [`mobile-companion/README.md`](mobile-companion/README.md) for optional Bearer token auth and remote Linux host setup.
+
 ## Download and install
 
 1. Download **DesktopWidgets-Setup-1.0.2.exe** from the project's releases and run it.

@@ -1,0 +1,12 @@
+{
+  "appId": "com.desktopwidgets.companion",
+  "appName": "Desktop Widgets",
+  "webDir": "www",
+  "android": {
+    "backgroundColor": "#0a0d13",
+    "allowMixedContent": true
+  },
+  "server": {
+    "cleartext": true
+  }
+}
