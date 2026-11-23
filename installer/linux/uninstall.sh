@@ -4,7 +4,7 @@
 # POSIX sh (dash) on purpose: a fresh Linux machine has no Python yet.
 set -eu
 
-KEYS="todo usage desktop"
+KEYS="todo usage desktop companion"
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 MANIFEST_NAME=install-manifest.txt
 
@@ -39,7 +39,7 @@ CONFIG_DIR=$CONFIG_HOME/DesktopWidgets
 SHARED_SETTINGS=$CONFIG_DIR/widget_background.json
 
 # Names are fixed: key -> binary / data folder.
-name_of() { case $1 in todo) echo TodoWidget;; usage) echo UsageMonitor;; desktop) echo DesktopMonitor;; esac; }
+name_of() { case $1 in todo) echo TodoWidget;; usage) echo UsageMonitor;; desktop) echo DesktopMonitor;; companion) echo CompanionServer;; esac; }
 
 # ---- small helpers --------------------------------------------------------
 # One value from the manifest, e.g. "components".

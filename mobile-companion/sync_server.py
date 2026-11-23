@@ -44,7 +44,8 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 
 BASE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BASE_DIR.parent
-WEB_DIR = BASE_DIR / "www"
+_FROZEN_BASE = Path(getattr(sys, "_MEIPASS", "")) if getattr(sys, "frozen", False) else None
+WEB_DIR = (_FROZEN_BASE / "mobile_www") if _FROZEN_BASE else (BASE_DIR / "www")
 TODO_APP_DIR = REPO_ROOT / "todo-widget" / "app"
 DESKTOP_MONITOR_DIR = REPO_ROOT / "desktop-monitor"
 USAGE_MONITOR_DIR = REPO_ROOT / "usage-monitor"
@@ -1240,6 +1241,52 @@ def api_widget_background():
 # Static Mobile Web App / PWA Hosting
 # ---------------------------------------------------------------------------
 
+def render_terminal_qr(url: str) -> str:
+    """Return a compact Unicode QR code for *url* (empty string if segno absent)."""
+    try:
+        import io
+        import segno  # type: ignore
+
+        buf = io.StringIO()
+        segno.make(url, error="l").terminal(out=buf, compact=True)
+        return buf.getvalue()
+    except Exception:
+        return ""
+
+
+@app.route("/pair", methods=["GET"])
+def serve_pair_page():
+    """Render a clean QR-code pairing page for connecting phones on the same network."""
+    ips = get_network_ips()
+    primary = (
+        f"http://{ips['lan']}:{SERVER_PORT}"
+        if ips.get("lan")
+        else (f"http://{ips['tailscale']}:{SERVER_PORT}" if ips.get("tailscale") else f"http://127.0.0.1:{SERVER_PORT}")
+    )
+    svg_markup = ""
+    try:
+        import segno  # type: ignore
+
+        svg_markup = segno.make(primary, error="l").svg_inline(scale=6, dark="#00e5ff", light="#0d1117")
+    except Exception:
+        svg_markup = f"<p style='color:#9fb3c8'>Open <code>{primary}</code> on your phone.</p>"
+
+    html = (
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>Pair Phone — Desktop Widgets</title>"
+        "<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;"
+        "background:#0a0d13;color:#e6edf3;font-family:system-ui,sans-serif;text-align:center;padding:24px}"
+        ".card{background:#111722;border:1px solid rgba(255,255,255,.1);border-radius:16px;padding:28px;max-width:360px}"
+        "h1{font-size:18px;margin:0 0 8px;color:#00e5ff}p{font-size:13px;color:#9fb3c8;margin:8px 0}"
+        "code{background:rgba(255,255,255,.08);padding:3px 7px;border-radius:6px;color:#fff}</style></head>"
+        f"<body><div class='card'><h1>Pair Your Phone</h1><p>Scan with your camera to open Desktop Widgets</p>"
+        f"<div style='margin:16px 0'>{svg_markup}</div>"
+        f"<p><code>{primary}</code></p></div></body></html>"
+    )
+    return Response(html, mimetype="text/html")
+
+
 @app.route("/", defaults={"path": ""})
 @app.route("/<path:path>")
 def serve_web_app(path: str):
@@ -1251,14 +1298,38 @@ def serve_web_app(path: str):
     return send_from_directory(str(WEB_DIR), "index.html")
 
 
+def run_selftest() -> int:
+    """Verify bundled web assets and core API routes without binding a socket."""
+    if not (WEB_DIR / "index.html").is_file():
+        print(f"SELFTEST FAIL: missing {WEB_DIR / 'index.html'}", file=sys.stderr)
+        return 1
+    client = app.test_client()
+    for route in ("/api/status", "/api/desktop-monitor", "/pair"):
+        resp = client.get(route, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+        if resp.status_code != 200:
+            print(f"SELFTEST FAIL: {route} returned {resp.status_code}", file=sys.stderr)
+            return 1
+    print("CompanionServer selftest OK")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Desktop Widgets Mobile Companion Sync Server")
     parser.add_argument("--host", default="0.0.0.0", help="Bind address (default: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=SERVER_PORT, help="Listen port (default: 8888)")
+    parser.add_argument("--selftest", action="store_true", help="Run a non-blocking self-check and exit.")
     args = parser.parse_args()
+
+    if args.selftest:
+        return run_selftest()
 
     get_poller()
     ips = get_network_ips()
+    primary_url = (
+        f"http://{ips['lan']}:{args.port}"
+        if ips.get("lan")
+        else (f"http://{ips['tailscale']}:{args.port}" if ips.get("tailscale") else f"http://127.0.0.1:{args.port}")
+    )
     print("================================================================")
     print("  Desktop Widgets — Mobile Companion Sync Server")
     print(f"  Host:             {socket.gethostname()}")
@@ -1267,9 +1338,14 @@ def main() -> int:
         print(f"  Local Wi-Fi URL:  http://{ips['lan']}:{args.port}")
     if ips.get("tailscale"):
         print(f"  Tailscale URL:    http://{ips['tailscale']}:{args.port}")
+    print(f"  QR Pairing Page:  {primary_url}/pair")
     if WIDGET_SYNC_TOKEN:
         print("  Auth:             Bearer token enabled")
     print("================================================================")
+    qr_art = render_terminal_qr(primary_url)
+    if qr_art:
+        print("  Scan with your phone camera to connect:\n")
+        print(qr_art)
     app.run(host=args.host, port=args.port, debug=False, threaded=True)
     return 0
 

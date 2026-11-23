@@ -50,11 +50,20 @@ monitor, monitor_exe = widget(
      "pywintypes", "win32com", "win32com.client", "PIL.Image", "PIL.ImageDraw",
      "PIL.ImageFilter"], [], BUILD / "monitor_icon.ico",
 )
+companion_source = ROOT / "mobile-companion"
+companion, companion_exe = widget(
+    "CompanionServer", "mobile-companion", "sync_server.py",
+    ["flask", "werkzeug", "jinja2", "markupsafe", "itsdangerous", "click",
+     "blinker", "segno", "psutil", "pynvml", "todo_manager", "goals_manager",
+     "provider_config", "cache", "models", "usage_monitor"],
+    [(str(companion_source / "www"), "mobile_www")],
+    BUILD / "monitor_icon.ico",
+)
 # Each EXE keeps its own PYZ. COLLECT deduplicates shared binary/data destinations.
 gui = COLLECT(
-    todo_exe, usage_exe, monitor_exe,
+    todo_exe, usage_exe, monitor_exe, companion_exe,
     todo.binaries, todo.datas, usage.binaries, usage.datas,
-    monitor.binaries, monitor.datas,
+    monitor.binaries, monitor.datas, companion.binaries, companion.datas,
     strip=False, upx=False, name="DesktopWidgets",
 )
 

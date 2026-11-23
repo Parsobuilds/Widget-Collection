@@ -16,15 +16,11 @@ Three frosted-glass widgets bring your tasks, AI usage and computer stats to you
 
 ## Mobile Companion (Phone / PWA / Android)
 
-The [`mobile-companion`](mobile-companion/README.md) folder includes a cross-platform sync server and mobile web/PWA controller so you can check CPU/GPU/RAM/SSD-HDD metrics, To-Do tasks, SMART goals, AI usage quotas, and frosted-glass settings from any phone on your Wi-Fi or Tailscale network — plus optional multi-machine SSH monitoring for Linux servers.
+The [`mobile-companion`](mobile-companion/README.md) server and web/PWA app let you view CPU/GPU/RAM/SSD-HDD metrics, To-Do tasks, SMART goals, AI usage quotas, and frosted-glass settings from any phone on your Wi-Fi or Tailscale network — plus optional multi-machine SSH monitoring for Linux servers.
 
-```text
-cd mobile-companion
-pip install -r requirements.txt
-python sync_server.py
-```
-
-Open the printed URL (`http://<your-ip>:8888`) on your phone and use **Add to Home Screen**, or package it as an Android APK with Capacitor. See [`mobile-companion/README.md`](mobile-companion/README.md) for optional Bearer token auth and remote Linux host setup.
+- **Installed via the Desktop Widgets installer:** Tick **Mobile Companion Server** in `DesktopWidgets-Setup.exe` (Windows) or pass `--components todo,usage,desktop,companion` to `./install.sh` (Linux) — no Python required.
+- **Or run from source:** `cd mobile-companion && pip install -r requirements.txt && python sync_server.py` — prints a scannable **QR code** in the terminal and serves a `/pair` QR page so you can point your phone camera to connect in seconds.
+- **Android APK:** Automated builds are produced by `.github/workflows/build-android.yml` and attached alongside Windows and Linux packages on `v*` releases. See [`mobile-companion/README.md`](mobile-companion/README.md) for optional Bearer token auth and remote Linux host setup.
 
 ## Download and install
 

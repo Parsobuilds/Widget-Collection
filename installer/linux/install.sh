@@ -4,7 +4,7 @@
 # POSIX sh (dash) on purpose: a fresh Linux machine has no Python yet.
 set -eu
 
-KEYS="todo usage desktop"
+KEYS="todo usage desktop companion"
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 MANIFEST_NAME=install-manifest.txt
 
@@ -37,14 +37,14 @@ BIN_DIR=$HOME/.local/bin
 PREFIX=$DATA_HOME/DesktopWidgets
 
 # Names are fixed: key -> binary / title.
-binary_of() { case $1 in todo) echo TodoWidget;; usage) echo UsageMonitor;; desktop) echo DesktopMonitor;; esac; }
-title_of() { case $1 in todo) echo "To-Do Widget";; usage) echo "Usage Monitor";; desktop) echo "Desktop Monitor";; esac; }
+binary_of() { case $1 in todo) echo TodoWidget;; usage) echo UsageMonitor;; desktop) echo DesktopMonitor;; companion) echo CompanionServer;; esac; }
+title_of() { case $1 in todo) echo "To-Do Widget";; usage) echo "Usage Monitor";; desktop) echo "Desktop Monitor";; companion) echo "Mobile Companion Server";; esac; }
 
 usage() {
     cat <<USAGE
 Install Desktop Widgets for the current user (no sudo).
 
-  --components LIST  comma list of: todo, usage, desktop (default: all three)
+  --components LIST  comma list of: todo, usage, desktop, companion (default: todo,usage,desktop)
   --yes              no questions; use the defaults and any other flags
   --prefix DIR       where to install (default: $DATA_HOME/DesktopWidgets)
   --autostart        also start the chosen widgets when you sign in
@@ -101,7 +101,7 @@ if [ "$COMPONENTS_GIVEN" -eq 0 ]; then
                 --text="Which widgets should be installed?" \
                 --column=Install --column=Key --column=Widget --hide-column=2 --print-column=2 \
                 --separator=, TRUE todo "To-Do Widget" TRUE usage "Usage Monitor" \
-                TRUE desktop "Desktop Monitor" 2>/dev/null) || picked=""
+                TRUE desktop "Desktop Monitor" FALSE companion "Mobile Companion Server" 2>/dev/null) || picked=""
         fi
         if [ -z "$picked" ]; then
             for key in $KEYS; do
@@ -117,8 +117,8 @@ fi
 CHOSEN=""
 for key in $(echo "$COMPONENTS" | tr ',' ' '); do
     case $key in
-        todo|usage|desktop) case " $CHOSEN " in *" $key "*) ;; *) CHOSEN="$CHOSEN $key";; esac;;
-        *) die "unknown component '$key' (use todo, usage, desktop)";;
+        todo|usage|desktop|companion) case " $CHOSEN " in *" $key "*) ;; *) CHOSEN="$CHOSEN $key";; esac;;
+        *) die "unknown component '$key' (use todo, usage, desktop, companion)";;
     esac
 done
 CHOSEN=${CHOSEN# }
@@ -198,12 +198,13 @@ write_entry() { # $1 = file, $2 = key, $3 = exec path
 # The apps write the same autostart file from their "Start when I sign in"
 # toggle, so our text must match theirs or the two overwrite each other (B-09).
 # These strings are copied from the three apps; do not edit the apps here.
-autostart_name_of() { case $1 in todo) echo "To-Do Widget";; usage) echo "Usage Monitor";; desktop) echo "Desktop Monitor";; esac; }
+autostart_name_of() { case $1 in todo) echo "To-Do Widget";; usage) echo "Usage Monitor";; desktop) echo "Desktop Monitor";; companion) echo "Mobile Companion Server";; esac; }
 autostart_comment_of() {
     case $1 in
         todo) echo "Desktop to-do list and goals widget";;
         usage) echo "AI usage and credits desktop widget";;
         desktop) echo "Desktop Monitor card (CPU, GPU, RAM, disks)";;
+        companion) echo "Mobile Companion Sync Server for phone widgets";;
     esac
 }
 # The Usage Monitor leaves a plain path unquoted; the other two always quote it.
