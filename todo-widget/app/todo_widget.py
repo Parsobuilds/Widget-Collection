@@ -96,6 +96,7 @@ DEFAULT_CONFIG = {
     "w": 320,
     "h": 448,
     "always_on_top": True,
+    "locked": False,
     "opacity": glass_theme.DEFAULT_TINT_OPACITY,
     "tab": "tasks",  # which tab was open last time: "tasks" or "goals"
 }
@@ -768,6 +769,7 @@ class DesktopTodoWidget(QtWidgets.QWidget):
         self.tint_opacity = float(self.config.get("opacity", glass_theme.DEFAULT_TINT_OPACITY))
         self.last_mtime: float = 0.0
         self.is_always_on_top: bool = self.config.get("always_on_top", True)
+        self.is_locked: bool = bool(self.config.get("locked", False))
         self._drag_pos: QPoint | None = None
         self._resizing_edges: tuple[bool, bool, bool, bool] | None = None
         self._resize_start_pos: QPoint = QPoint()
@@ -861,6 +863,7 @@ class DesktopTodoWidget(QtWidgets.QWidget):
             self.config["w"] = self.width()
             self.config["h"] = self.height()
             self.config["always_on_top"] = self.is_always_on_top
+            self.config["locked"] = self.is_locked
             self.config["opacity"] = self.tint_opacity
             self.config["tab"] = self.current_tab
             with open(self.config_path, "w", encoding="utf-8") as file_handle:
@@ -1102,6 +1105,11 @@ class DesktopTodoWidget(QtWidgets.QWidget):
         self.act_top.setChecked(self.is_always_on_top)
         self.act_top.toggled.connect(self._toggle_always_on_top)
 
+        self.act_lock = menu.addAction("Lock Position")
+        self.act_lock.setCheckable(True)
+        self.act_lock.setChecked(self.is_locked)
+        self.act_lock.toggled.connect(self._toggle_locked)
+
         opacity_menu = menu.addMenu("Opacity / Dark Tint")
         for percent in (20, 35, 50, 65, 80, 100):
             act_op = opacity_menu.addAction(f"{percent}%")
@@ -1224,13 +1232,14 @@ class DesktopTodoWidget(QtWidgets.QWidget):
             effective_tint,
         )
 
-        # Subtle corner resize grip (3 diagonal tick marks at bottom right)
-        painter.setPen(QPen(QColor(103, 232, 249, 100), 1.2))
-        rx = self.width() - glass_theme.EDGE_PAD + 4
-        ry = self.height() - glass_theme.EDGE_PAD + 4
-        painter.drawLine(rx - 3, ry, rx, ry - 3)
-        painter.drawLine(rx - 7, ry, rx, ry - 7)
-        painter.drawLine(rx - 11, ry, rx, ry - 11)
+        # Subtle corner resize grip (3 diagonal tick marks at bottom right; hidden when locked)
+        if not self.is_locked:
+            painter.setPen(QPen(QColor(103, 232, 249, 100), 1.2))
+            rx = self.width() - glass_theme.EDGE_PAD + 4
+            ry = self.height() - glass_theme.EDGE_PAD + 4
+            painter.drawLine(rx - 3, ry, rx, ry - 3)
+            painter.drawLine(rx - 7, ry, rx, ry - 7)
+            painter.drawLine(rx - 11, ry, rx, ry - 11)
 
         painter.end()
 
@@ -1271,6 +1280,9 @@ class DesktopTodoWidget(QtWidgets.QWidget):
             self.unsetCursor()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        if self.is_locked:
+            super().mousePressEvent(event)
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             edges = self._hit_test(event.position().toPoint())
             if any(edges):
@@ -1297,6 +1309,10 @@ class DesktopTodoWidget(QtWidgets.QWidget):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self.is_locked:
+            self.unsetCursor()
+            super().mouseMoveEvent(event)
+            return
         # Handle live edge / corner resizing
         if self._resizing_edges is not None:
             cur_pos = event.globalPosition().toPoint()
@@ -1398,8 +1414,20 @@ class DesktopTodoWidget(QtWidgets.QWidget):
         super().keyPressEvent(event)
 
     def _on_snap_hotkey(self) -> None:
-        """Snaps this card to the screen corner and lines up any companion widgets beside it."""
+        """Snaps this card (and companions) into their aligned layout."""
         try:
+            shared_snap = os.path.join(r"C:\AI_Work", "_shared", "snap_widgets.py")
+            if sys.platform == "win32" and os.path.isfile(shared_snap):
+                import importlib.util
+
+                spec = importlib.util.spec_from_file_location("_shared_snap_widgets", shared_snap)
+                if spec and spec.loader:
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)
+                    mod.snap_companion_widgets()
+                    self.raise_()
+                    self._schedule_save_config()
+                    return
             from snap_widgets import snap_widget_to_edge
             snap_widget_to_edge(save_position=False)
             self.raise_()
@@ -1408,7 +1436,7 @@ class DesktopTodoWidget(QtWidgets.QWidget):
             pass
 
     # ------------------------------------------------------------------------------------
-    # Always On Top Toggle
+    # Always On Top & Position Lock Toggles
     # ------------------------------------------------------------------------------------
     def _toggle_always_on_top(self) -> None:
         self.is_always_on_top = not self.is_always_on_top
@@ -1417,6 +1445,21 @@ class DesktopTodoWidget(QtWidgets.QWidget):
         self.btn_pin.setActive(self.is_always_on_top)
         if hasattr(self, "act_top"):
             self.act_top.setChecked(self.is_always_on_top)
+        self._save_config()
+
+    def _toggle_locked(self, checked: bool | None = None) -> None:
+        self.is_locked = (not self.is_locked) if checked is None else bool(checked)
+        if self.is_locked:
+            self._drag_pos = None
+            self._resizing_edges = None
+            if self.mouseGrabber() == self:
+                self.releaseMouse()
+            self.unsetCursor()
+        if hasattr(self, "act_lock"):
+            self.act_lock.blockSignals(True)
+            self.act_lock.setChecked(self.is_locked)
+            self.act_lock.blockSignals(False)
+        self.update()
         self._save_config()
 
     # ------------------------------------------------------------------------------------
