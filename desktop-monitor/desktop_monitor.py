@@ -3270,9 +3270,13 @@ class DesktopDragHook:
                 if wparam == self.WM_LBUTTONDOWN and self._hit(info.x, info.y):
                     rect = self._card_rect()
                     dpr = self.widget.devicePixelRatio() or 1.0
-                    edges = self.widget.edges_at(info.x - rect.left, info.y - rect.top,
-                                                 rect.right - rect.left,
-                                                 rect.bottom - rect.top)
+                    edges = (
+                        self.widget.edges_at(info.x - rect.left, info.y - rect.top,
+                                             rect.right - rect.left,
+                                             rect.bottom - rect.top)
+                        if self.widget.desktop_drag_allowed()
+                        else ""
+                    )
                     if edges:
                         self._rs = (edges, (rect.left, rect.top, rect.right, rect.bottom))
                         self._press = (info.x, info.y)
