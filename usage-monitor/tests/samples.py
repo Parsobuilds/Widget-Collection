@@ -90,41 +90,6 @@ CLAUDE_CODE_TITLED = {
     ],
 }
 
-CODEX = {
-    "user_id": "user-REDACTED",
-    "account_id": "account-REDACTED",
-    "email": "someone@example.com",
-    "plan_type": "plus",
-    "rate_limit": {
-        "allowed": True,
-        "limit_reached": False,
-        "primary_window": {
-            "used_percent": 42,
-            "limit_window_seconds": 18000,
-            "reset_after_seconds": 3600,
-            "reset_at": 1893474000,
-        },
-        "secondary_window": {
-            "used_percent": 17,
-            "limit_window_seconds": 604800,
-            "reset_after_seconds": 86400,
-            "reset_at": 1893556800,
-        },
-    },
-    "code_review_rate_limit": {
-        "allowed": True,
-        "limit_reached": False,
-        "primary_window": {
-            "used_percent": 3,
-            "limit_window_seconds": 604800,
-            "reset_after_seconds": 604800,
-            "reset_at": 1894075200,
-        },
-        "secondary_window": None,
-    },
-    "credits": {"has_credits": False, "unlimited": False, "balance": "0"},
-}
-
 ANTIGRAVITY = {
     "models": {
         "example-flash-tiered": {
@@ -186,7 +151,6 @@ CUSTOM_JSON = {"data": {"used": 12.5, "limit": 50, "balance": 37.5, "items": [{"
 
 ALL = {
     "claude_code": CLAUDE_CODE,
-    "codex": CODEX,
     "antigravity": ANTIGRAVITY,
     "nanogpt": NANOGPT,
     "openrouter": OPENROUTER,

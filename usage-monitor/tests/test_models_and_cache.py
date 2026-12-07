@@ -33,7 +33,7 @@ class ModelsTests(unittest.TestCase):
         self.assertFalse(hasattr(models, "T3_PROVIDER_MODELS"))
 
     def test_row_round_trip_with_kind(self) -> None:
-        item = row(provider_kind="codex", percent_used=12.0, credit_balance_usd=1.5)
+        item = row(provider_kind="claude_code", percent_used=12.0, credit_balance_usd=1.5)
         self.assertEqual(UsageRow.from_dict(item.to_dict()), item)
         self.assertEqual(UsageRow.from_dict({**item.to_dict(), "unknown": 1}), item)
         self.assertEqual(item.star_key, "abcd1234:m")

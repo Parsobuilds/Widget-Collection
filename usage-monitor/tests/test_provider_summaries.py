@@ -8,12 +8,6 @@ def row(kind, model, percent):
 
 
 class ProviderHeaderTests(unittest.TestCase):
-    def test_codex_shared_windows_keep_code_review_separate(self):
-        rows = [row("codex", "primary", 9), row("codex", "secondary", 58), row("codex", "code_review", 12)]
-        summary = build_provider_summaries(rows)[0]
-        self.assertEqual((summary.primary_percent, summary.secondary_percent), (9, 58))
-        self.assertEqual([model_display_row(r, summary).percent_used for r in rows], [None, None, 12])
-
     def test_claude_scoped_weekly_limit_stays_distinct_even_if_equal(self):
         rows = [row("claude_code", "session", 100), row("claude_code", "weekly_all", 78),
                 row("claude_code", "weekly_scoped_fable", 78)]

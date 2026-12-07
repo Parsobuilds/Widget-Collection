@@ -51,13 +51,10 @@ class GenericHeaderTests(unittest.TestCase):
         self.assertEqual((summary.primary_id, summary.secondary_id), ("five_hour", "seven_day"))
         self.assertFalse(uses_inline_metrics(rows[2]))  # window:* gets a full-width bar
 
-    def test_claude_and_codex_keep_their_ids(self) -> None:
+    def test_claude_keeps_its_ids(self) -> None:
         claude = instance("claude_code")
         summary = build_provider_summaries(rows_for(claude, "session", "weekly_all"))[0]
         self.assertEqual((summary.primary_id, summary.secondary_id), ("session", "weekly_all"))
-        codex = instance("codex")
-        summary = build_provider_summaries(rows_for(codex, "primary", "secondary"))[0]
-        self.assertEqual((summary.primary_id, summary.secondary_id), ("primary", "secondary"))
 
 
 if __name__ == "__main__":

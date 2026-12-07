@@ -21,18 +21,18 @@ MANIFEST = {"manifest": {"providers": {
         {"slug": "claude-small", "name": "Claude Small", "status": "current"},
         {"slug": "claude-old", "name": "Claude Old", "status": "legacy"},
     ]},
-    "codex": {"models": [{"slug": "gpt-a", "name": "GPT A", "status": "current"},
+    "antigravity": {"models": [{"slug": "gpt-a", "name": "GPT A", "status": "current"},
                          {"slug": "gpt-b", "name": "GPT B", "status": "current"}]},
 }}}
 SETTINGS = {
     "providerInstances": {
-        "codex": {"driver": "codex"},
+        "antigravity": {"driver": "antigravity"},
         "claudeAgent_minimax": {"driver": "claudeAgent", "displayName": "MiniMax", "config": {
             "customModels": [{"slug": "MiniMax-M3", "name": "MiniMax M3"},
                              {"slug": "MiniMax-Fast", "name": "MiniMax Fast"}]}},
     },
     "providerModelPreferences": {
-        "codex": {"hiddenModels": ["gpt-a"]},
+        "antigravity": {"hiddenModels": ["gpt-a"]},
         "claudeAgent_minimax": {"hiddenModels": ["claude-big", "claude-small"],
                                 "modelOrder": ["MiniMax-Fast"]},
     },
@@ -55,7 +55,7 @@ class T3ModelsTests(unittest.TestCase):
                          [("claude-big", "Claude Big"), ("claude-small", "Claude Small")])
 
     def test_hidden_models_are_left_out(self) -> None:
-        self.assertEqual(models_for(instance("codex"), self.root), [("gpt-b", "GPT B")])
+        self.assertEqual(models_for(instance("antigravity"), self.root), [("gpt-b", "GPT B")])
 
     def test_custom_provider_found_by_name_with_order(self) -> None:
         models = models_for(instance("custom_json", "MiniMax"), self.root)

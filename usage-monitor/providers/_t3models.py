@@ -3,7 +3,7 @@
 T3 Code keeps two files that together give its model picker:
 
 * ``~/.t3/userdata/model-manifest.json``: the built-in models of each driver
-  (Claude, Codex, Antigravity), with display names and a "current"/"legacy"
+  (Claude, Antigravity), with display names and a "current"/"legacy"
   status.
 * ``~/.t3/userdata/settings.json``: each provider instance (for example
   ``claudeAgent_minimax``) with its driver and any custom models, plus the
@@ -27,7 +27,6 @@ if TYPE_CHECKING:
 # Widget provider kind -> the T3 Code instance it normally matches.
 DEFAULT_T3_INSTANCE = {
     "claude_code": "claudeAgent",
-    "codex": "codex",
     "antigravity": "antigravity",
     "google_ai_studio_t3": "google_ai_studio",
     "nanogpt": "claudeAgent_nanogpt",
@@ -65,7 +64,7 @@ def find_t3_instance(instance: "ProviderInstance", t3_instances: dict[str, Any])
         if isinstance(value, dict) and str(value.get("displayName") or "").strip().lower() == label:
             return key
     # Built-in drivers can be in use without an entry in settings.json.
-    return default if default in {"claudeAgent", "codex", "antigravity"} else None
+    return default if default in {"claudeAgent", "antigravity"} else None
 
 
 def models_for(instance: "ProviderInstance", root: Path | None = None) -> list[tuple[str, str]]:

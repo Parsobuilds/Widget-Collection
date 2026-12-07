@@ -85,7 +85,7 @@ def _row_from_window(
     )
 
 
-# Labels for the shared ``limits`` entries, worded like the Codex rows
+# Labels for the shared ``limits`` entries, worded as short window names
 # ("5-hour limit", "7-day limit"). These replace the titles Claude's reply
 # sends ("Current session", "All models"). Unknown kinds get a label made
 # from the kind itself.
@@ -122,7 +122,7 @@ def _limit_name(item: dict[str, Any]) -> tuple[str, str]:
     kind = str(item.get("kind") or item.get("category") or "").strip()
     scope = _scope_name(item.get("scope"))
     # The two shared windows always use our own wording, even when the reply
-    # names them, so Claude and Codex read the same.
+    # names them, so every provider reads the same.
     known_label = _KIND_LABELS.get(kind) or _KIND_LABELS.get(str(item.get("id") or "").strip())
     if known_label:
         title = known_label

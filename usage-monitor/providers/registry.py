@@ -22,7 +22,6 @@ from models import UsageRow, hidden_row_ids
 from providers.antigravity import AntigravityKind
 from providers.base import ProviderError, ProviderKind, TestResult, error_row
 from providers.claude_code import ClaudeCodeKind
-from providers.codex import CodexKind
 from providers.custom_json import CustomJsonKind
 from providers.deepseek import DeepSeekKind
 from providers.google_ai_studio_t3 import GoogleAIStudioT3Kind
@@ -38,7 +37,6 @@ if TYPE_CHECKING:
 # Display order of the Add provider list.
 _KINDS: list[ProviderKind] = [
     ClaudeCodeKind(),
-    CodexKind(),
     AntigravityKind(),
     NanoGPTKind(),
     NanoGPTSubscriptionKind(),
