@@ -13,7 +13,7 @@ you add is an *instance* with its own id, label and settings.
 - **Keys** you type are saved in Windows Credential Manager (service
   `DesktopWidgets.UsageMonitor`, one entry per instance id). They are never
   written to `config.json`, the cache, logs or error messages.
-- **Sign-in files** that Claude Code, Codex or T3 Code already keep on your
+- **Sign-in files** that Claude Code or T3 Code already keep on your
   computer are read when a reading is taken. The token inside is used in
   memory for that one request and never copied anywhere.
 - **Files the widget writes:** `%APPDATA%\DesktopWidgets\UsageMonitor\config.json`
@@ -40,7 +40,6 @@ you add is an *instance* with its own id, label and settings.
 | kind | display name | stability | source | min poll |
 |---|---|---|---|---|
 | `claude_code` | Claude Code | unofficial | Claude Code sign-in file + `GET https://api.anthropic.com/api/oauth/usage` | 10 min |
-| `codex` | Codex | unofficial | Codex CLI `auth.json` + `GET https://chatgpt.com/backend-api/wham/usage` | 5 min |
 | `antigravity` | Antigravity | unofficial | T3 Code's Antigravity token file + Google Cloud Code `fetchAvailableModels` | 5 min |
 | `nanogpt_sub` | NanoGPT Subscription | official | `GET https://nano-gpt.com/api/subscription/v1/usage` | 5 min |
 | `nanogpt` | NanoGPT | official | `POST https://nano-gpt.com/api/check-balance` | 5 min |
@@ -139,69 +138,6 @@ you add is an *instance* with its own id, label and settings.
       "is_active": true
     }
   ]
-}
-```
-
----
-
-## `codex`: ChatGPT plan limits for Codex
-
-- **Sign-in file:** `%CODEX_HOME%\auth.json` when `CODEX_HOME` is set, else
-  `%USERPROFILE%\.codex\auth.json`; keys `tokens.access_token` and
-  `tokens.account_id`. A file that only holds `OPENAI_API_KEY` (API-key login)
-  has no plan limits, and Detect says so.
-- **Request:** `GET https://chatgpt.com/backend-api/wham/usage`
-  - `Authorization: Bearer <access_token>`
-  - `ChatGPT-Account-Id: <account_id>`
-  - `User-Agent: codex-cli`
-- **Rows:** `rate_limit.primary_window` and `rate_limit.secondary_window`
-  (label from `limit_window_seconds`: 18000 is "5-hour limit", 604800 is
-  "7-day limit"; bar from `used_percent`; reset from `reset_at`, a Unix time,
-  or `reset_after_seconds`), plus `code_review_rate_limit.primary_window` as
-  "Code review, 7-day limit" when present.
-- **Stability:** unofficial. Endpoint used by the Codex CLI, may change.
-- **Docs:** none for this endpoint. Codex CLI: https://github.com/openai/codex
-- **Sample reply:**
-
-<!-- sample:codex -->
-```json
-{
-  "user_id": "user-REDACTED",
-  "account_id": "account-REDACTED",
-  "email": "someone@example.com",
-  "plan_type": "plus",
-  "rate_limit": {
-    "allowed": true,
-    "limit_reached": false,
-    "primary_window": {
-      "used_percent": 42,
-      "limit_window_seconds": 18000,
-      "reset_after_seconds": 3600,
-      "reset_at": 1893474000
-    },
-    "secondary_window": {
-      "used_percent": 17,
-      "limit_window_seconds": 604800,
-      "reset_after_seconds": 86400,
-      "reset_at": 1893556800
-    }
-  },
-  "code_review_rate_limit": {
-    "allowed": true,
-    "limit_reached": false,
-    "primary_window": {
-      "used_percent": 3,
-      "limit_window_seconds": 604800,
-      "reset_after_seconds": 604800,
-      "reset_at": 1894075200
-    },
-    "secondary_window": null
-  },
-  "credits": {
-    "has_credits": false,
-    "unlimited": false,
-    "balance": "0"
-  }
 }
 ```
 

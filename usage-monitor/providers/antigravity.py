@@ -182,7 +182,7 @@ def fetch_summary(access_token: str) -> Any:
 
 
 # Row ids for the main Gemini group's shared windows. The widget draws these
-# two as header bars, the same way it draws Claude's and Codex's windows.
+# two as header bars, the same way it draws Claude's windows.
 FIVE_HOUR_ID = "five_hour"
 SEVEN_DAY_ID = "seven_day"
 # Extra groups (for example Gemini 4 Argon's own weekly limit) get this prefix,

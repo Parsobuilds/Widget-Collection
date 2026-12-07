@@ -297,7 +297,6 @@ def hidden_row_ids(settings: dict[str, Any] | None) -> list[str]:
 DEFAULT_HEADER_IDS = ({"five_hour"}, {"seven_day"})
 HEADER_IDS_BY_KIND = {
     "claude_code": ({"session", "five_hour"}, {"weekly_all", "seven_day"}),
-    "codex": ({"primary"}, {"secondary"}),
 }
 # Rows whose id starts with this get their own full-width bar under the header
 # (for example Antigravity's "4 Argon 7-day limit").

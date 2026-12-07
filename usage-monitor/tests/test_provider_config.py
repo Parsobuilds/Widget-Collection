@@ -154,7 +154,7 @@ class InstanceEditTests(KeyringMixin, unittest.TestCase):
             provider_config.set_enabled(config, "missing1", True)
 
     def test_instance_dict_round_trip(self) -> None:
-        item = ProviderInstance("abcd1234", "codex", "Work", False, {"auth_path": ""})
+        item = ProviderInstance("abcd1234", "claude_code", "Work", False, {"auth_path": ""})
         self.assertEqual(ProviderInstance.from_dict(item.to_dict()), item)
         junk = ProviderInstance.from_dict({"settings": "nope"})
         self.assertEqual(junk.settings, {})

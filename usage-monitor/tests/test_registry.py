@@ -23,7 +23,7 @@ from providers.manual_budget import ManualBudgetKind  # noqa: E402
 class CatalogueTests(unittest.TestCase):
     def test_all_kinds_order_and_ids(self) -> None:
         kinds = [k.kind for k in registry.all_kinds()]
-        self.assertEqual(kinds[:3], ["claude_code", "codex", "antigravity"])
+        self.assertEqual(kinds[:2], ["claude_code", "antigravity"])
         self.assertEqual(len(kinds), len(set(kinds)))
         for required in ("nanogpt", "google_ai_studio_t3", "custom_json", "manual_budget", "modal_budget"):
             self.assertIn(required, kinds)
@@ -63,7 +63,7 @@ class CatalogueTests(unittest.TestCase):
             self.assertNotIn("manual_budget", [k.kind for k in registry.catalogue()])
 
     def test_get_kind(self) -> None:
-        self.assertEqual(registry.get_kind("codex").display_name, "Codex")
+        self.assertIsNone(registry.get_kind("codex"))  # Codex removed 2026-12-07
         self.assertIsNone(registry.get_kind("nope"))
 
 

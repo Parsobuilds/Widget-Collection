@@ -1666,7 +1666,7 @@ class UsageMonitorWidget(QtWidgets.QWidget):
         # Right side of top line: explicit 5h + 7d (weekly) limits & reset time
         pct = row.percent_used
         if pct is not None and row.status != "no_data":
-            if show_reorder and row.provider_kind in ("claude_code", "codex"):
+            if show_reorder and row.provider_kind == "claude_code":
                 pct_str = f"5h {pct:.0f}%"
             elif row.provider_kind == "nanogpt_sub":
                 pct_str = f"{pct:g}%"
