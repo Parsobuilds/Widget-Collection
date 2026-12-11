@@ -3501,12 +3501,22 @@ def build_tray(widget):
     menu.addSeparator()
 
     move_action = menu.addAction("Move widget")
-    move_action.triggered.connect(lambda: set_move_mode(widget, True))
+    move_action.setCheckable(True)
     lock_action = menu.addAction("Lock position")
-    lock_action.triggered.connect(lambda: set_move_mode(widget, False))
+    lock_action.setCheckable(True)
+
+    def sync_lock_checks() -> None:
+        locked = bool(widget.config.get("locked", True))
+        move_action.setChecked(not locked)
+        lock_action.setChecked(locked)
+
+    sync_lock_checks()
+    menu.aboutToShow.connect(sync_lock_checks)
+    move_action.triggered.connect(lambda checked: set_move_mode(widget, bool(checked)))
+    lock_action.triggered.connect(lambda checked: set_move_mode(widget, not checked))
     menu.addSeparator()
 
-    opacity_menu = menu.addMenu("Opacity / Dark Tint")
+    opacity_menu = menu.addMenu("Opacity")
     for percent in (20, 35, 50, 65, 80):
         action = opacity_menu.addAction("%d%%" % percent)
         action.triggered.connect(lambda _a=None, p=percent: set_opacity(widget, p))
@@ -3550,6 +3560,9 @@ def build_tray(widget):
     io_action.setChecked(bool(widget.config.get("show_disk_io")))
     io_action.toggled.connect(lambda on: toggle_flag(widget, "show_disk_io", bool(on)))
 
+    rearrange_action = menu.addAction("Rearrange desktop (Ctrl+Alt+L)")
+    rearrange_action.triggered.connect(open_rearrange_desktop)
+
     start_action = menu.addAction("Start when I sign in" if IS_LINUX
                                   else "Start with Windows")
     start_action.setCheckable(True)
@@ -3566,6 +3579,17 @@ def build_tray(widget):
         icon.setContextMenu(menu)
     icon.show()
     return icon
+
+
+
+def open_rearrange_desktop() -> None:
+    """Start the Desktop Lock toggle: unlock, drag icons and widgets, lock again."""
+    import subprocess
+    shared = r"C:\AI_Work\_shared"
+    pythonw = r"C:\Program Files\Python313\pythonw.exe"
+    if os.path.isdir(shared) and os.path.exists(pythonw):
+        subprocess.Popen([pythonw, shared + r"\desktop_layout_lock.py", "toggle"],
+                         cwd=shared, creationflags=0x08000000)
 
 
 def set_move_mode(widget, enabled):

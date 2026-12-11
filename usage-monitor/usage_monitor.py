@@ -2402,6 +2402,17 @@ def show_settings(widget: "UsageMonitorWidget", worker: "CollectorWorker"):
 AUTOSTART_LABEL = "Start with Windows" if IS_WINDOWS else "Start when I sign in"
 
 
+
+def open_rearrange_desktop() -> None:
+    """Start the Desktop Lock toggle: unlock, drag icons and widgets, lock again."""
+    import subprocess
+    shared = r"C:\AI_Work\_shared"
+    pythonw = r"C:\Program Files\Python313\pythonw.exe"
+    if os.path.isdir(shared) and os.path.exists(pythonw):
+        subprocess.Popen([pythonw, shared + r"\desktop_layout_lock.py", "toggle"],
+                         cwd=shared, creationflags=0x08000000)
+
+
 def build_menu(
     widget: UsageMonitorWidget,
     worker: CollectorWorker,
@@ -2422,7 +2433,7 @@ def build_menu(
     move_action.setCheckable(True)
     move_action.setChecked(move_mode(widget.config))
 
-    lock_action = menu.addAction("Lock position (pin to desktop)")
+    lock_action = menu.addAction("Lock position")
     lock_action.setCheckable(True)
     lock_action.setChecked(bool(widget.config.get("locked", True)))
 
@@ -2468,9 +2479,9 @@ def build_menu(
         act.triggered.connect(_set_op)
         opacity_group.addAction(act)
 
-    background_menu = menu.addMenu("Background")
-    choose_bg_action = background_menu.addAction("Change background image...")
-    reset_bg_action = background_menu.addAction("Reset to desktop wallpaper")
+    background_menu = menu.addMenu("Background & Blur")
+    choose_bg_action = background_menu.addAction("Choose Background Image...")
+    reset_bg_action = background_menu.addAction("Reset to Desktop Wallpaper")
 
     def _choose_background(_checked: bool = False) -> None:
         pictures = QtCore.QStandardPaths.writableLocation(
@@ -2496,6 +2507,8 @@ def build_menu(
     reset_bg_action.triggered.connect(_reset_background)
 
     menu.addSeparator()
+    rearrange_action = menu.addAction("Rearrange desktop (Ctrl+Alt+L)")
+    rearrange_action.triggered.connect(open_rearrange_desktop)
     autostart_action = menu.addAction(AUTOSTART_LABEL)
     autostart_action.setCheckable(True)
     autostart_action.setChecked(autostart_enabled())

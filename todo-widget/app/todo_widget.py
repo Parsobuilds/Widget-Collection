@@ -310,6 +310,17 @@ def make_todo_tray_icon() -> QtGui.QIcon:
 # ----------------------------------------------------------------------------------------
 # Smooth Pill Button Widget (Title Case, normal kerning, clean hover)
 # ----------------------------------------------------------------------------------------
+
+def open_rearrange_desktop() -> None:
+    """Start the Desktop Lock toggle: unlock, drag icons and widgets, lock again."""
+    import subprocess
+    shared = r"C:\AI_Work\_shared"
+    pythonw = r"C:\Program Files\Python313\pythonw.exe"
+    if os.path.isdir(shared) and os.path.exists(pythonw):
+        subprocess.Popen([pythonw, shared + r"\desktop_layout_lock.py", "toggle"],
+                         cwd=shared, creationflags=0x08000000)
+
+
 class PillButton(QtWidgets.QPushButton):
     """Pill-shaped push button with smooth hover glow and natural font kerning."""
 
@@ -1095,6 +1106,9 @@ class DesktopTodoWidget(QtWidgets.QWidget):
 
         menu.addSeparator()
 
+        act_rearrange = menu.addAction("Rearrange desktop (Ctrl+Alt+L)")
+        act_rearrange.triggered.connect(open_rearrange_desktop)
+
         self.act_startup = menu.addAction("Start when I sign in" if paths.is_linux() else "Start with Windows")
         self.act_startup.setCheckable(True)
         self.act_startup.setChecked(is_startup_enabled())
@@ -1105,12 +1119,17 @@ class DesktopTodoWidget(QtWidgets.QWidget):
         self.act_top.setChecked(self.is_always_on_top)
         self.act_top.toggled.connect(self._toggle_always_on_top)
 
-        self.act_lock = menu.addAction("Lock Position")
+        self.act_move = menu.addAction("Move widget")
+        self.act_move.setCheckable(True)
+        self.act_move.setChecked(not self.is_locked)
+        self.act_move.toggled.connect(lambda on: self._toggle_locked(not on))
+
+        self.act_lock = menu.addAction("Lock position")
         self.act_lock.setCheckable(True)
         self.act_lock.setChecked(self.is_locked)
         self.act_lock.toggled.connect(self._toggle_locked)
 
-        opacity_menu = menu.addMenu("Opacity / Dark Tint")
+        opacity_menu = menu.addMenu("Opacity")
         for percent in (20, 35, 50, 65, 80, 100):
             act_op = opacity_menu.addAction(f"{percent}%")
             act_op.triggered.connect(lambda _=None, p=percent: self._set_opacity(p))
@@ -1138,7 +1157,7 @@ class DesktopTodoWidget(QtWidgets.QWidget):
 
         menu.addSeparator()
 
-        act_quit = menu.addAction("Quit To-Do Widget")
+        act_quit = menu.addAction("Quit")
         act_quit.triggered.connect(QtWidgets.QApplication.instance().quit)
 
         self.tray_menu = menu
@@ -1459,6 +1478,10 @@ class DesktopTodoWidget(QtWidgets.QWidget):
             self.act_lock.blockSignals(True)
             self.act_lock.setChecked(self.is_locked)
             self.act_lock.blockSignals(False)
+        if hasattr(self, "act_move"):
+            self.act_move.blockSignals(True)
+            self.act_move.setChecked(not self.is_locked)
+            self.act_move.blockSignals(False)
         self.update()
         self._save_config()
 
