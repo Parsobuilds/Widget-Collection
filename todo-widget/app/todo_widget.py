@@ -379,7 +379,7 @@ class PillButton(QtWidgets.QPushButton):
             text_color = "#FFFFFF"
         else:
             fill = QColor(255, 255, 255, 26 if self._hovered else 14)
-            border = QColor(tint if self._hovered else "#67E8F9")
+            border = QColor(tint if self._hovered else "#F59A63")
             border.setAlpha(150 if self._hovered else 65)
             text_color = "#FFFFFF" if self._hovered else glass_theme.C_TEXT2
 
@@ -597,8 +597,8 @@ class TaskItemWidget(QtWidgets.QWidget):
         # Subtle card row background
         card_rect = QRectF(1, 1, self.width() - 2, self.height() - 2)
         if self._hovered:
-            bg = QColor(34, 211, 238, 18)
-            border = QColor(103, 232, 249, 70)
+            bg = QColor(224, 102, 43, 18)
+            border = QColor(245, 154, 99, 70)
         else:
             bg = QColor(255, 255, 255, 8)
             border = QColor(255, 255, 255, 12)
@@ -966,12 +966,12 @@ class DesktopTodoWidget(QtWidgets.QWidget):
                 margin: 0;
             }
             QScrollBar::handle:vertical {
-                background: rgba(103, 232, 249, 0.35);
+                background: rgba(245, 154, 99, 0.35);
                 min-height: 24px;
                 border-radius: 2px;
             }
             QScrollBar::handle:vertical:hover {
-                background: #22D3EE;
+                background: #E0662B;
             }
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
                 height: 0;
@@ -1002,13 +1002,13 @@ class DesktopTodoWidget(QtWidgets.QWidget):
             QLineEdit {
                 background-color: rgba(11, 13, 18, 0.7);
                 color: #F4F7FB;
-                border: 1px solid rgba(103, 232, 249, 0.35);
+                border: 1px solid rgba(245, 154, 99, 0.35);
                 border-radius: 14px;
                 padding-left: 12px;
                 padding-right: 12px;
             }
             QLineEdit:focus {
-                border: 1.5px solid #22D3EE;
+                border: 1.5px solid #E0662B;
                 background-color: rgba(16, 18, 24, 0.85);
             }
         """)
@@ -1074,7 +1074,7 @@ class DesktopTodoWidget(QtWidgets.QWidget):
             QMenu {
                 background-color: #101218;
                 color: #F4F7FB;
-                border: 1px solid #22D3EE;
+                border: 1px solid #E0662B;
                 border-radius: 6px;
                 padding: 4px;
             }
@@ -1083,12 +1083,12 @@ class DesktopTodoWidget(QtWidgets.QWidget):
                 border-radius: 4px;
             }
             QMenu::item:selected {
-                background-color: rgba(34, 211, 238, 0.25);
+                background-color: rgba(224, 102, 43, 0.25);
                 color: #FFFFFF;
             }
             QMenu::separator {
                 height: 1px;
-                background: rgba(103, 232, 249, 0.2);
+                background: rgba(245, 154, 99, 0.2);
                 margin: 4px 6px;
             }
         """)
@@ -1253,7 +1253,7 @@ class DesktopTodoWidget(QtWidgets.QWidget):
 
         # Subtle corner resize grip (3 diagonal tick marks at bottom right; hidden when locked)
         if not self.is_locked:
-            painter.setPen(QPen(QColor(103, 232, 249, 100), 1.2))
+            painter.setPen(QPen(QColor(245, 154, 99, 100), 1.2))
             rx = self.width() - glass_theme.EDGE_PAD + 4
             ry = self.height() - glass_theme.EDGE_PAD + 4
             painter.drawLine(rx - 3, ry, rx, ry - 3)

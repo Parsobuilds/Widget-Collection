@@ -201,7 +201,7 @@ GPU_TEMP_WARN, GPU_TEMP_CRIT = 70.0, 83.0
 DISK_WARN, DISK_CRIT = 80.0, 92.0
 RAM_WARN, RAM_CRIT = 70.0, 90.0
 
-C_CYAN = QtGui.QColor("#22D3EE")
+C_CYAN = QtGui.QColor("#E0662B")
 C_EMERALD = QtGui.QColor("#34D399")
 C_AMBER = QtGui.QColor("#F59E0B")
 C_RED = QtGui.QColor("#EF4444")
@@ -2148,7 +2148,7 @@ class MonitorWidget(QtWidgets.QWidget):
             glow.setAlpha(alpha if not move_mode(self.config) else min(255, alpha * 2))
             painter.setPen(QPen(glow, width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             painter.drawPath(path)
-        edge = QColor("#67E8F9")
+        edge = QColor("#F59A63")
         edge.setAlpha(235)
         painter.setPen(QPen(edge, 1.3))
         painter.drawPath(path)
@@ -2200,7 +2200,7 @@ class MonitorWidget(QtWidgets.QWidget):
             y = self._draw_footer(painter, y, hints)
         painter.end()
 
-    ACCENT = "#22D3EE"
+    ACCENT = "#E0662B"
 
     # All text is drawn inside [EDGE_PAD, width - EDGE_PAD].
     def _left(self):
@@ -3343,9 +3343,9 @@ def make_tray_icon():
     painter = QtGui.QPainter(image)
     painter.setRenderHint(QtGui.QPainter.Antialiasing)
     painter.setBrush(QColor("#101218"))
-    painter.setPen(QPen(QColor("#22D3EE"), 1.5))
+    painter.setPen(QPen(QColor("#E0662B"), 1.5))
     painter.drawRoundedRect(QRectF(2, 2, 28, 28), 6, 6)
-    painter.setPen(QPen(QColor("#22D3EE"), 2))
+    painter.setPen(QPen(QColor("#E0662B"), 2))
     points = [(6, 20), (10, 12), (14, 22), (18, 9), (22, 17), (26, 13)]
     path = QPainterPath()
     path.moveTo(points[0][0], points[0][1])

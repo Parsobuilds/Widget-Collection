@@ -31,7 +31,7 @@ def draw_icon(size: int) -> Image.Image:
         (pad, pad, big - pad, big - pad),
         radius=radius,
         fill="#101218",
-        outline="#22D3EE",
+        outline="#E0662B",
         width=max(2, big // 32),
     )
 

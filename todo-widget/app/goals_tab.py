@@ -60,13 +60,13 @@ INPUT_STYLE = """
     QLineEdit {
         background-color: rgba(11, 13, 18, 0.7);
         color: #F4F7FB;
-        border: 1px solid rgba(103, 232, 249, 0.35);
+        border: 1px solid rgba(245, 154, 99, 0.35);
         border-radius: 14px;
         padding-left: 12px;
         padding-right: 12px;
     }
     QLineEdit:focus {
-        border: 1.5px solid #22D3EE;
+        border: 1.5px solid #E0662B;
         background-color: rgba(16, 18, 24, 0.85);
     }
 """
@@ -74,21 +74,21 @@ INPUT_STYLE = """
 # The log dialog is a normal Qt dialog, so it is styled with a stylesheet
 # (Qt's version of CSS) in the same dark navy and cyan as the glass widget.
 DIALOG_STYLE = """
-    QDialog { background: #0E1726; border: 1px solid rgba(103, 232, 249, 0.45); }
+    QDialog { background: #0E1726; border: 1px solid rgba(245, 154, 99, 0.45); }
     QLabel { color: #E2E8F0; background: transparent; }
     QPlainTextEdit {
         background: rgba(255, 255, 255, 0.06); color: #F4F7FB;
-        border: 1px solid rgba(103, 232, 249, 0.35); border-radius: 6px; padding: 4px;
-        selection-background-color: #0E7490;
+        border: 1px solid rgba(245, 154, 99, 0.35); border-radius: 6px; padding: 4px;
+        selection-background-color: #8C3A14;
     }
-    QPlainTextEdit:focus { border: 1px solid #22D3EE; }
+    QPlainTextEdit:focus { border: 1px solid #E0662B; }
     QCheckBox { color: #E2E8F0; spacing: 6px; }
     QPushButton {
         background: rgba(255, 255, 255, 0.08); color: #E2E8F0;
         border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 10px; padding: 4px 14px;
     }
-    QPushButton:hover { border: 1px solid #22D3EE; }
-    QPushButton#saveButton { background: rgba(34, 211, 238, 0.25); border: 1px solid #22D3EE; }
+    QPushButton:hover { border: 1px solid #E0662B; }
+    QPushButton#saveButton { background: rgba(224, 102, 43, 0.25); border: 1px solid #E0662B; }
 """
 
 # The scroll bar look is copied from the Tasks tab so both tabs match.
@@ -96,9 +96,9 @@ SCROLL_AREA_STYLE = """
     QScrollArea { background: transparent; border: none; }
     QScrollBar:vertical { background: transparent; width: 5px; margin: 0; }
     QScrollBar::handle:vertical {
-        background: rgba(103, 232, 249, 0.35); min-height: 24px; border-radius: 2px;
+        background: rgba(245, 154, 99, 0.35); min-height: 24px; border-radius: 2px;
     }
-    QScrollBar::handle:vertical:hover { background: #22D3EE; }
+    QScrollBar::handle:vertical:hover { background: #E0662B; }
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; background: none; }
     QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }
 """
@@ -285,8 +285,8 @@ class StepRow(QtWidgets.QWidget):
         rect = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
         if self.is_next:
             # The next step gets a faint cyan wash so the eye lands on it first.
-            painter.setBrush(QColor(34, 211, 238, 26 if self._hovered else 16))
-            painter.setPen(QPen(QColor(103, 232, 249, 90), 1.0))
+            painter.setBrush(QColor(224, 102, 43, 26 if self._hovered else 16))
+            painter.setPen(QPen(QColor(245, 154, 99, 90), 1.0))
         else:
             painter.setBrush(QColor(255, 255, 255, 14 if self._hovered else 5))
             painter.setPen(QPen(QColor(255, 255, 255, 14), 1.0))
@@ -598,7 +598,7 @@ class GoalCard(QtWidgets.QWidget):
             # Amber = "this goal has been quiet for 5+ days".
             fill, border = QColor(245, 158, 11, 22), QColor(245, 158, 11, 170)
         elif self.expanded:
-            fill, border = QColor(34, 211, 238, 14), QColor(103, 232, 249, 120)
+            fill, border = QColor(224, 102, 43, 14), QColor(245, 154, 99, 120)
         else:
             fill, border = QColor(255, 255, 255, 9), QColor(255, 255, 255, 26)
         painter.setPen(QPen(border, 1.0))
@@ -692,7 +692,7 @@ class StepLogDialog(QtWidgets.QDialog):
         if not self.step.notes:
             return make_label("No notes yet - this will be the first.", 8.5, glass_theme.C_FAINT)
         rows = "".join(
-            f"<p style='margin:0 0 4px 0'><b style='color:#67E8F9'>{html.escape(pretty_date(note.date))}</b>"
+            f"<p style='margin:0 0 4px 0'><b style='color:#F59A63'>{html.escape(pretty_date(note.date))}</b>"
             f" &nbsp;{html.escape(note.text)}</p>"
             for note in self.step.notes
         )
@@ -819,8 +819,8 @@ class GoalsPanel(QtWidgets.QWidget):
         self.focus_box = QtWidgets.QFrame()
         self.focus_box.setObjectName("focusBox")
         self.focus_box.setStyleSheet(
-            "#focusBox { background: rgba(34, 211, 238, 0.08);"
-            " border: 1px solid rgba(103, 232, 249, 0.45); border-radius: 9px; }"
+            "#focusBox { background: rgba(224, 102, 43, 0.08);"
+            " border: 1px solid rgba(245, 154, 99, 0.45); border-radius: 9px; }"
         )
         self.focus_box.setCursor(Qt.CursorShape.PointingHandCursor)
         self.focus_box.mouseReleaseEvent = self._on_focus_clicked  # type: ignore[method-assign]
