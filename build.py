@@ -69,8 +69,9 @@ def ensure_venv() -> None:
 
 def run_tests() -> None:
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
-    for folder, suite in (("todo-widget", "app"), ("usage-monitor", "tests"),
-                          ("desktop-monitor", "tests"), ("mobile-companion", "tests")):
+    for folder, suite in ((".", "widget_core/tests"), ("todo-widget", "app"),
+                          ("usage-monitor", "tests"), ("desktop-monitor", "tests"),
+                          ("mobile-companion", "tests")):
         run([str(venv_python()), "-m", "unittest", "discover", "-s", suite,
              "-p", "test_*.py"], cwd=PROJECT / folder, env=env)
 
@@ -239,9 +240,9 @@ def run_tests_linux() -> None:
     """Run the three unit-test suites offscreen and print how many tests ran."""
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
     total = 0
-    for folder, suite in (("todo-widget", "app"), ("usage-monitor", "tests"),
-                          ("desktop-monitor", "tests"), ("mobile-companion", "tests"),
-                          ("installer/linux", "tests")):
+    for folder, suite in ((".", "widget_core/tests"), ("todo-widget", "app"),
+                          ("usage-monitor", "tests"), ("desktop-monitor", "tests"),
+                          ("mobile-companion", "tests"), ("installer/linux", "tests")):
         command = [str(linux_python()), "-m", "unittest", "discover", "-s", suite,
                    "-p", "test_*.py"]
         print("+", " ".join(command), flush=True)

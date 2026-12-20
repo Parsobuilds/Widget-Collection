@@ -42,6 +42,19 @@ import json
 import os
 import shutil
 import sys
+from pathlib import Path
+
+if not getattr(sys, "frozen", False):
+    REPO_ROOT = str(Path(__file__).resolve().parents[2])
+    if REPO_ROOT not in sys.path:
+        sys.path.insert(0, REPO_ROOT)
+
+import widget_core.config
+import widget_core.geometry
+import widget_core.layout_lock
+import widget_core.menu
+import widget_core.registry
+import widget_core.settings_shell
 
 if sys.platform == "win32":
     import ctypes
@@ -85,6 +98,7 @@ import setup_startup
 from todo_manager import TodoListManager, TodoItem, DEFAULT_TODO_PATH
 from goals_manager import GoalsManager, DEFAULT_GOALS_PATH, backup_path_for
 from goals_tab import GoalsPanel
+from todo_settings_dialog import TodoSettingsDialog
 
 # Config path for persistent widget state (in the per-user data folder).
 CONFIG_DIR = paths.data_dir()
@@ -122,6 +136,15 @@ RESIZE_MARGIN_BOTTOM = 20
 RESIZE_MARGIN_TOP = 8
 CORNER_GRIP_MARGIN = 26
 HEADER_DRAG_MAX_Y = 75
+
+TODO_EDGE_MARGINS = widget_core.geometry.EdgeMargins(
+    left=RESIZE_MARGIN_LEFT,
+    right=RESIZE_MARGIN_RIGHT,
+    top=RESIZE_MARGIN_TOP,
+    bottom=RESIZE_MARGIN_BOTTOM,
+    corner_grip=CORNER_GRIP_MARGIN,
+    exclude_right_band=(27, 22),
+)
 
 # Backward compatibility alias for any caller expecting RESIZE_MARGIN
 RESIZE_MARGIN = RESIZE_MARGIN_LEFT
@@ -313,12 +336,7 @@ def make_todo_tray_icon() -> QtGui.QIcon:
 
 def open_rearrange_desktop() -> None:
     """Start the Desktop Lock toggle: unlock, drag icons and widgets, lock again."""
-    import subprocess
-    shared = r"C:\AI_Work\_shared"
-    pythonw = r"C:\Program Files\Python313\pythonw.exe"
-    if os.path.isdir(shared) and os.path.exists(pythonw):
-        subprocess.Popen([pythonw, shared + r"\desktop_layout_lock.py", "toggle"],
-                         cwd=shared, creationflags=0x08000000)
+    widget_core.layout_lock.LayoutLockClient().open_rearrange()
 
 
 class PillButton(QtWidgets.QPushButton):
@@ -800,6 +818,10 @@ class DesktopTodoWidget(QtWidgets.QWidget):
         # Set taskbar / window icon
         self.tray = None  # set properly by _build_tray_icon
         self.tray_menu = None
+        self.menu_handles = None
+        self.layout_lock = widget_core.layout_lock.LayoutLockClient()
+        self._settings_open = False
+        self._edit_lease_active = False
         self.tray_icon_obj = make_todo_tray_icon()
         self.setWindowIcon(self.tray_icon_obj)
 
@@ -840,31 +862,29 @@ class DesktopTodoWidget(QtWidgets.QWidget):
         """Saved position if it is still on a screen, else the primary screen's bottom-right."""
         screen = QtGui.QGuiApplication.primaryScreen()
         area = screen.availableGeometry() if screen is not None else QRect(0, 0, 1920, 1040)
-        default_x = area.right() - w - 16
-        default_y = area.bottom() - h - 16
+        fallback = (area.x(), area.y(), area.width(), area.height())
+        default_x = fallback[0] + fallback[2] - w - 16
+        default_y = fallback[1] + fallback[3] - h - 16
         try:
             x = int(self.config["x"])
             y = int(self.config["y"])
         except (KeyError, TypeError, ValueError):
             return default_x, default_y
-        # A monitor may have been unplugged since the position was saved.
-        probe = QPoint(x + 40, y + 40)
-        if not any(sc.availableGeometry().contains(probe) for sc in QtGui.QGuiApplication.screens()):
-            return default_x, default_y
-        return x, y
+        screen_rects = [
+            (
+                sc.availableGeometry().x(),
+                sc.availableGeometry().y(),
+                sc.availableGeometry().width(),
+                sc.availableGeometry().height(),
+            )
+            for sc in QtGui.QGuiApplication.screens()
+        ]
+        return widget_core.geometry.clamp_to_screens(
+            x, y, w, h, screen_rects, fallback_rect=fallback
+        )
 
     def _load_config(self) -> dict:
-        if os.path.exists(self.config_path):
-            try:
-                with open(self.config_path, "r", encoding="utf-8") as file_handle:
-                    data = json.load(file_handle)
-                    if isinstance(data, dict):
-                        merged = dict(DEFAULT_CONFIG)
-                        merged.update(data)
-                        return merged
-            except Exception:
-                pass
-        return dict(DEFAULT_CONFIG)
+        return widget_core.config.load_json_config(self.config_path, DEFAULT_CONFIG)
 
     def _save_config(self) -> None:
         try:
@@ -877,8 +897,9 @@ class DesktopTodoWidget(QtWidgets.QWidget):
             self.config["locked"] = self.is_locked
             self.config["opacity"] = self.tint_opacity
             self.config["tab"] = self.current_tab
-            with open(self.config_path, "w", encoding="utf-8") as file_handle:
-                json.dump(self.config, file_handle, indent=2)
+            widget_core.config.save_json_config(
+                self.config_path, self.config, preserve_disk_unknown=True
+            )
         except Exception:
             pass
 
@@ -1057,10 +1078,10 @@ class DesktopTodoWidget(QtWidgets.QWidget):
     # System Tray Icon & Menu
     # ------------------------------------------------------------------------------------
     def _build_tray_icon(self) -> None:
-        """Builds the action menu, and shows it from a system tray icon when one exists.
+        """Builds the canonical action menu, and attaches a tray icon when one exists.
 
-        The menu is always built. Without a tray (GNOME needs an extension for one) it is
-        reached by right-clicking the header of the card instead, so nothing is lost.
+        The menu is always built. Without a tray (e.g. GNOME without an extension) it is
+        reached by right-clicking anywhere on the card, so nothing is lost.
         """
         self.tray = None
         self.tray_menu = None
@@ -1069,107 +1090,148 @@ class DesktopTodoWidget(QtWidgets.QWidget):
             self.tray = QtWidgets.QSystemTrayIcon(self.tray_icon_obj, self)
             self.tray.setToolTip(WINDOW_TITLE)
 
-        menu = QtWidgets.QMenu(self)
-        menu.setStyleSheet("""
-            QMenu {
-                background-color: #101218;
-                color: #F4F7FB;
-                border: 1px solid #E0662B;
-                border-radius: 6px;
-                padding: 4px;
-            }
-            QMenu::item {
-                padding: 6px 24px 6px 12px;
-                border-radius: 4px;
-            }
-            QMenu::item:selected {
-                background-color: rgba(224, 102, 43, 0.25);
-                color: #FFFFFF;
-            }
-            QMenu::separator {
-                height: 1px;
-                background: rgba(245, 154, 99, 0.2);
-                margin: 4px 6px;
-            }
-        """)
-
+        top_actions: list[widget_core.menu.MenuActionDef] = []
         if has_tray:  # hiding is only safe when a tray icon can bring the card back
-            act_toggle = menu.addAction("Show / Hide To-Do List")
-            act_toggle.triggered.connect(self._toggle_visibility)
+            top_actions.append(
+                widget_core.menu.MenuActionDef(
+                    "Show / Hide To-Do List",
+                    self._toggle_visibility,
+                    tag="toggle_visibility",
+                )
+            )
+        top_actions.append(
+            widget_core.menu.MenuActionDef(
+                "Open in Text Editor" if paths.is_linux() else "Open in Notepad",
+                self.manager.open_in_notepad,
+                tag="open_editor",
+            )
+        )
 
-        act_notepad = menu.addAction("Open in Text Editor" if paths.is_linux() else "Open in Notepad")
-        act_notepad.triggered.connect(self.manager.open_in_notepad)
-
+        placement_actions: list[widget_core.menu.MenuActionDef] = [
+            widget_core.menu.MenuActionDef(
+                "Always On Top",
+                lambda on: self._set_always_on_top(bool(on)),
+                checkable=True,
+                is_checked=lambda: bool(self.is_always_on_top),
+                tag="always_on_top",
+            )
+        ]
         if not paths.is_linux():  # nothing can move windows on Wayland
-            act_snap = menu.addAction("Snap to Screen Corner (Ctrl+F12)")
-            act_snap.triggered.connect(self._on_snap_hotkey)
+            placement_actions.append(
+                widget_core.menu.MenuActionDef(
+                    "Snap to Screen Corner (Ctrl+F12)",
+                    self._on_snap_hotkey,
+                    tag="snap",
+                )
+            )
 
-        menu.addSeparator()
+        def _quit_app() -> None:
+            app = QtWidgets.QApplication.instance()
+            if app is not None:
+                app.quit()
 
-        act_rearrange = menu.addAction("Rearrange desktop (Ctrl+Alt+L)")
-        act_rearrange.triggered.connect(open_rearrange_desktop)
+        spec = widget_core.menu.MenuSpec(
+            is_locked=lambda: bool(self.is_locked),
+            set_locked=self._toggle_locked,
+            on_settings=self.open_settings,
+            opacity_presets=(20, 35, 50, 65, 80, 100),
+            get_opacity_percent=lambda: int(round(self.tint_opacity * 100)),
+            set_opacity_percent=self._set_opacity,
+            on_set_blur=self._set_bg_blur,
+            on_choose_bg=self._choose_bg_image,
+            on_reset_bg=self._reset_bg_image,
+            get_autostart=is_startup_enabled,
+            set_autostart=self._toggle_startup,
+            layout_lock=self.layout_lock,
+            on_quit=_quit_app,
+            top_actions=tuple(top_actions),
+            placement_actions=tuple(placement_actions),
+            extra_actions=(
+                widget_core.menu.MenuActionDef(
+                    "Clear Completed Tasks",
+                    self._on_clear_done,
+                    tag="clear_done",
+                ),
+            ),
+        )
+        self.menu_handles = widget_core.menu.build_widget_menu(spec, parent=self)
+        self.tray_menu = self.menu_handles.menu
+        self.act_top = self.menu_handles.custom["always_on_top"]
+        self.act_lock = self.menu_handles.lock
+        self.act_move = self.menu_handles.move
+        self.act_startup = self.menu_handles.autostart
 
-        self.act_startup = menu.addAction("Start when I sign in" if paths.is_linux() else "Start with Windows")
-        self.act_startup.setCheckable(True)
-        self.act_startup.setChecked(is_startup_enabled())
-        self.act_startup.toggled.connect(self._toggle_startup)
-
-        self.act_top = menu.addAction("Always On Top")
-        self.act_top.setCheckable(True)
-        self.act_top.setChecked(self.is_always_on_top)
-        self.act_top.toggled.connect(self._toggle_always_on_top)
-
-        self.act_move = menu.addAction("Move widget")
-        self.act_move.setCheckable(True)
-        self.act_move.setChecked(not self.is_locked)
-        self.act_move.toggled.connect(lambda on: self._toggle_locked(not on))
-
-        self.act_lock = menu.addAction("Lock position")
-        self.act_lock.setCheckable(True)
-        self.act_lock.setChecked(self.is_locked)
-        self.act_lock.toggled.connect(self._toggle_locked)
-
-        opacity_menu = menu.addMenu("Opacity")
-        for percent in (20, 35, 50, 65, 80, 100):
-            act_op = opacity_menu.addAction(f"{percent}%")
-            act_op.triggered.connect(lambda _=None, p=percent: self._set_opacity(p))
-
-        bg_menu = menu.addMenu("Background & Blur")
-        for label, radius in (
-            ("No Blur (0px · Crisp)", 0.0),
-            ("Light Blur (3px)", 3.0),
-            ("Soft Blur (6px)", 6.0),
-            ("Medium Blur (12px)", 12.0),
-            ("Heavy Frosted Glass (22px)", 22.0),
-        ):
-            act_blur = bg_menu.addAction(label)
-            act_blur.triggered.connect(lambda _=None, r=radius: self._set_bg_blur(r))
-        bg_menu.addSeparator()
-        act_choose_bg = bg_menu.addAction("Choose Background Image...")
-        act_choose_bg.triggered.connect(self._choose_bg_image)
-        act_reset_bg = bg_menu.addAction("Reset to Desktop Wallpaper")
-        act_reset_bg.triggered.connect(self._reset_bg_image)
-
-        menu.addSeparator()
-
-        act_clear = menu.addAction("Clear Completed Tasks")
-        act_clear.triggered.connect(self._on_clear_done)
-
-        menu.addSeparator()
-
-        act_quit = menu.addAction("Quit")
-        act_quit.triggered.connect(QtWidgets.QApplication.instance().quit)
-
-        self.tray_menu = menu
         if self.tray is not None:
-            self.tray.setContextMenu(menu)
+            self.tray.setContextMenu(self.tray_menu)
             self.tray.activated.connect(self._on_tray_activated)
             self.tray.show()
 
+    def _build_settings_dialog(self) -> TodoSettingsDialog:
+        bg_data = widget_core.config.read_background_config(
+            config_path=self.glass._bg_config_path
+        )
+        return TodoSettingsDialog(
+            current_tab=self.current_tab,
+            todo_path=self.manager.file_path,
+            goals_path=self.goals_manager.file_path,
+            background=bg_data,
+            current_tint=self.tint_opacity,
+            locked=self.is_locked,
+            autostart=is_startup_enabled(),
+            always_on_top=self.is_always_on_top,
+            layout_lock=self.layout_lock,
+            parent=self,
+        )
+
+    def _apply_settings_dialog(self, dlg: TodoSettingsDialog) -> None:
+        tab = dlg.selected_tab()
+        if tab in TAB_NAMES and tab != self.current_tab:
+            self.show_tab(tab, save=False)
+
+        bg_updates = dlg.background_updates()
+        if bg_updates:
+            glass_theme.save_widget_bg_config(
+                bg_updates, config_path=self.glass._bg_config_path
+            )
+            self.glass.refresh()
+
+        op = dlg.opacity_update()
+        if op is not None:
+            self.tint_opacity = glass_theme.opacity_fraction(op)
+
+        behavior = dlg.behavior_updates()
+        if "always_on_top" in behavior and bool(behavior["always_on_top"]) != self.is_always_on_top:
+            self._set_always_on_top(bool(behavior["always_on_top"]))
+        if "locked" in behavior and bool(behavior["locked"]) != self.is_locked:
+            self._toggle_locked(bool(behavior["locked"]))
+        if "autostart" in behavior and bool(behavior["autostart"]) != is_startup_enabled():
+            self._toggle_startup(bool(behavior["autostart"]))
+
+        self.update()
+        self._save_config()
+        if self.menu_handles is not None:
+            self.menu_handles.sync()
+
+    def open_settings(self) -> None:
+        """Open the tabbed Settings dialog (guarded so only one opens at a time)."""
+        if self._settings_open:
+            return
+        self._settings_open = True
+        try:
+            dlg = self._build_settings_dialog()
+            if dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+                self._apply_settings_dialog(dlg)
+        finally:
+            self._settings_open = False
+
     def contextMenuEvent(self, event: QtGui.QContextMenuEvent) -> None:
-        """Right-click on the header shows the same menu as the tray icon."""
-        if self.tray_menu is not None and event.pos().y() <= HEADER_DRAG_MAX_Y:
-            self.tray_menu.exec(event.globalPos())
+        """Right-click anywhere on the card shows the unified action menu.
+
+        Child widgets that ignore QContextMenuEvent propagate here; QLineEdit
+        inputs accept it and keep their standard text context menu.
+        """
+        if self.tray_menu is not None:
+            widget_core.menu.popup_card_menu(self.tray_menu, event.globalPos())
             event.accept()
             return
         super().contextMenuEvent(event)
@@ -1184,9 +1246,10 @@ class DesktopTodoWidget(QtWidgets.QWidget):
     def _toggle_startup(self, enabled: bool) -> None:
         """Adds or removes the widget's HKCU Run entry, then shows what really happened."""
         set_startup_enabled(enabled)
-        self.act_startup.blockSignals(True)
-        self.act_startup.setChecked(is_startup_enabled())
-        self.act_startup.blockSignals(False)
+        if hasattr(self, "act_startup") and self.act_startup is not None:
+            self.act_startup.blockSignals(True)
+            self.act_startup.setChecked(is_startup_enabled())
+            self.act_startup.blockSignals(False)
 
     def _toggle_visibility(self) -> None:
         if self.isVisible():
@@ -1265,36 +1328,68 @@ class DesktopTodoWidget(QtWidgets.QWidget):
     # ------------------------------------------------------------------------------------
     # Edge & Corner Resizing + Window Dragging
     # ------------------------------------------------------------------------------------
+    def _lock_key(self) -> str:
+        """Canonical desktop layout lock key matching widget_core.registry."""
+        spec = widget_core.registry.todo_widget_spec(self.config_path)
+        proc = os.path.basename(sys.executable) if getattr(sys, "executable", "") else ""
+        if proc.lower() in {p.lower() for p in spec.process_names}:
+            return spec.lock_key(proc)
+        return spec.lock_key()
+
+    def _begin_edit_lease(self) -> None:
+        """Tell the global layout lock daemon to pause enforcement for this card."""
+        if self._edit_lease_active:
+            return
+        self._edit_lease_active = True
+        try:
+            self.layout_lock.begin_local_edit(self._lock_key())
+        except Exception:
+            pass
+
+    def _end_edit_lease(self, *, sync_geometry: bool = False) -> None:
+        """Release any active edit lease and optionally sync geometry to the controller."""
+        was_active = self._edit_lease_active
+        self._edit_lease_active = False
+        key = self._lock_key()
+        if was_active:
+            try:
+                self.layout_lock.end_local_edit(key)
+            except Exception:
+                pass
+        if sync_geometry:
+            try:
+                self.layout_lock.sync_widget_geometry(
+                    key, self.x(), self.y(), self.width(), self.height()
+                )
+            except Exception:
+                pass
+
+    @staticmethod
+    def _edges_to_str(edges: tuple[bool, bool, bool, bool]) -> str:
+        left, right, top, bottom = edges
+        out = ""
+        if left:
+            out += "L"
+        elif right:
+            out += "R"
+        if top:
+            out += "T"
+        elif bottom:
+            out += "B"
+        return out
+
     def _hit_test(self, pos: QPoint) -> tuple[bool, bool, bool, bool]:
         """Determines which edges (left, right, top, bottom) are under pos."""
-        x, y = pos.x(), pos.y()
-        w, h = self.width(), self.height()
+        edges = widget_core.geometry.hit_test_edges(
+            pos.x(), pos.y(), self.width(), self.height(), TODO_EDGE_MARGINS, dpr=1.0
+        )
+        return ("L" in edges, "R" in edges, "T" in edges, "B" in edges)
 
-        # Dedicated bottom-right corner grip (covers painted diagonal tick marks)
-        if x >= w - CORNER_GRIP_MARGIN and y >= h - CORNER_GRIP_MARGIN:
-            return False, True, False, True
-
-        left = x <= RESIZE_MARGIN_LEFT
-        right = x >= w - RESIZE_MARGIN_RIGHT
-        top = y <= RESIZE_MARGIN_TOP
-        bottom = y >= h - RESIZE_MARGIN_BOTTOM
-
-        # Top corners: grabbing near top on left or right activates diagonal resize
-        if (left or right) and y <= RESIZE_MARGIN_LEFT:
-            top = True
-
-        return left, right, top, bottom
-
-    def _update_cursor_for_edges(self, edges: tuple[bool, bool, bool, bool]) -> None:
-        left, right, top, bottom = edges
-        if (left and top) or (right and bottom):
-            self.setCursor(Qt.CursorShape.SizeFDiagCursor)
-        elif (right and top) or (left and bottom):
-            self.setCursor(Qt.CursorShape.SizeBDiagCursor)
-        elif left or right:
-            self.setCursor(Qt.CursorShape.SizeHorCursor)
-        elif top or bottom:
-            self.setCursor(Qt.CursorShape.SizeVerCursor)
+    def _update_cursor_for_edges(self, edges: tuple[bool, bool, bool, bool] | str) -> None:
+        edge_str = edges if isinstance(edges, str) else self._edges_to_str(edges)
+        shape = widget_core.geometry.cursor_for_edges(edge_str)
+        if shape is not None:
+            self.setCursor(shape)
         else:
             self.unsetCursor()
 
@@ -1308,6 +1403,7 @@ class DesktopTodoWidget(QtWidgets.QWidget):
                 self._resizing_edges = edges
                 self._resize_start_pos = event.globalPosition().toPoint()
                 self._resize_start_geo = self.geometry()
+                self._begin_edit_lease()
                 if self.mouseGrabber() != self:
                     self.grabMouse()
                 event.accept()
@@ -1321,6 +1417,7 @@ class DesktopTodoWidget(QtWidgets.QWidget):
                     return
             # Dragging anywhere on the card background (header, footer, or empty space) moves window
             self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            self._begin_edit_lease()
             if self.mouseGrabber() != self:
                 self.grabMouse()
             event.accept()
@@ -1337,35 +1434,20 @@ class DesktopTodoWidget(QtWidgets.QWidget):
             cur_pos = event.globalPosition().toPoint()
             dx = cur_pos.x() - self._resize_start_pos.x()
             dy = cur_pos.y() - self._resize_start_pos.y()
-
-            start_x = self._resize_start_geo.x()
-            start_y = self._resize_start_geo.y()
-            start_w = self._resize_start_geo.width()
-            start_h = self._resize_start_geo.height()
-
-            new_x = start_x
-            new_y = start_y
-            new_w = start_w
-            new_h = start_h
-
-            left, right, top, bottom = self._resizing_edges
-
-            # When dragging the left edge, the right edge stays anchored at start_x + start_w.
-            # When dragging the right edge, the left edge stays anchored at start_x.
-            if left:
-                new_w = max(MIN_WIDTH, min(MAX_WIDTH, start_w - dx))
-                new_x = start_x + (start_w - new_w)
-            elif right:
-                new_w = max(MIN_WIDTH, min(MAX_WIDTH, start_w + dx))
-
-            # When dragging the top edge, the bottom edge stays anchored at start_y + start_h.
-            # When dragging the bottom edge, the top edge stays anchored at start_y.
-            if top:
-                new_h = max(MIN_HEIGHT, min(MAX_HEIGHT, start_h - dy))
-                new_y = start_y + (start_h - new_h)
-            elif bottom:
-                new_h = max(MIN_HEIGHT, min(MAX_HEIGHT, start_h + dy))
-
+            start_rect = (
+                self._resize_start_geo.x(),
+                self._resize_start_geo.y(),
+                self._resize_start_geo.width(),
+                self._resize_start_geo.height(),
+            )
+            new_x, new_y, new_w, new_h = widget_core.geometry.resize_rect_logical(
+                start_rect,
+                dx,
+                dy,
+                self._edges_to_str(self._resizing_edges),
+                (MIN_WIDTH, MIN_HEIGHT),
+                (MAX_WIDTH, MAX_HEIGHT),
+            )
             self.setGeometry(new_x, new_y, new_w, new_h)
             self._reflow_task_widths()
             self._schedule_save_config()
@@ -1385,7 +1467,9 @@ class DesktopTodoWidget(QtWidgets.QWidget):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if self._resizing_edges is not None:
+        was_resizing = self._resizing_edges is not None
+        was_editing = was_resizing or (self._drag_pos is not None)
+        if was_resizing:
             self._resizing_edges = None
             self.unsetCursor()
             self._schedule_save_config()
@@ -1396,17 +1480,30 @@ class DesktopTodoWidget(QtWidgets.QWidget):
         # Release the mouse grab when the button is released
         if self.mouseGrabber() == self:
             self.releaseMouse()
+        if was_editing:
+            self._end_edit_lease(sync_geometry=True)
         super().mouseReleaseEvent(event)
 
     def hideEvent(self, event: QtGui.QHideEvent) -> None:
-        # Clean up any active drag or resize if the window gets hidden
-        if self._resizing_edges is not None or self._drag_pos is not None:
+        # Clean up any active drag, resize, or edit lease if the window gets hidden
+        if self._resizing_edges is not None or self._drag_pos is not None or self._edit_lease_active:
             self._resizing_edges = None
             self._drag_pos = None
             if self.mouseGrabber() == self:
                 self.releaseMouse()
             self.unsetCursor()
+            self._end_edit_lease(sync_geometry=False)
         super().hideEvent(event)
+
+    def moveEvent(self, event: QtGui.QMoveEvent) -> None:
+        super().moveEvent(event)
+        if (
+            self.isVisible()
+            and self._drag_pos is None
+            and self._resizing_edges is None
+            and hasattr(self, "_save_timer")
+        ):
+            self._schedule_save_config()
 
     def resizeEvent(self, event: QtGui.QResizeEvent) -> None:
         self._reflow_task_widths()
@@ -1435,8 +1532,9 @@ class DesktopTodoWidget(QtWidgets.QWidget):
     def _on_snap_hotkey(self) -> None:
         """Snaps this card (and companions) into their aligned layout."""
         try:
-            shared_snap = os.path.join(r"C:\AI_Work", "_shared", "snap_widgets.py")
-            if sys.platform == "win32" and os.path.isfile(shared_snap):
+            ctrl_dir = self.layout_lock.status().controller_dir if sys.platform == "win32" else ""
+            shared_snap = os.path.join(ctrl_dir, "snap_widgets.py") if ctrl_dir else ""
+            if sys.platform == "win32" and shared_snap and os.path.isfile(shared_snap):
                 import importlib.util
 
                 spec = importlib.util.spec_from_file_location("_shared_snap_widgets", shared_snap)
@@ -1457,14 +1555,25 @@ class DesktopTodoWidget(QtWidgets.QWidget):
     # ------------------------------------------------------------------------------------
     # Always On Top & Position Lock Toggles
     # ------------------------------------------------------------------------------------
-    def _toggle_always_on_top(self) -> None:
-        self.is_always_on_top = not self.is_always_on_top
-        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, self.is_always_on_top)
-        self.show()
+    def _set_always_on_top(self, enabled: bool) -> None:
+        target = bool(enabled)
+        changed = target != self.is_always_on_top
+        self.is_always_on_top = target
+        if changed:
+            was_visible = self.isVisible()
+            self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, self.is_always_on_top)
+            if was_visible:
+                self.show()
         self.btn_pin.setActive(self.is_always_on_top)
-        if hasattr(self, "act_top"):
+        if hasattr(self, "act_top") and self.act_top is not None:
+            self.act_top.blockSignals(True)
             self.act_top.setChecked(self.is_always_on_top)
-        self._save_config()
+            self.act_top.blockSignals(False)
+        if changed:
+            self._save_config()
+
+    def _toggle_always_on_top(self) -> None:
+        self._set_always_on_top(not self.is_always_on_top)
 
     def _toggle_locked(self, checked: bool | None = None) -> None:
         self.is_locked = (not self.is_locked) if checked is None else bool(checked)
@@ -1474,11 +1583,12 @@ class DesktopTodoWidget(QtWidgets.QWidget):
             if self.mouseGrabber() == self:
                 self.releaseMouse()
             self.unsetCursor()
-        if hasattr(self, "act_lock"):
+            self._end_edit_lease(sync_geometry=True)
+        if hasattr(self, "act_lock") and self.act_lock is not None:
             self.act_lock.blockSignals(True)
             self.act_lock.setChecked(self.is_locked)
             self.act_lock.blockSignals(False)
-        if hasattr(self, "act_move"):
+        if hasattr(self, "act_move") and self.act_move is not None:
             self.act_move.blockSignals(True)
             self.act_move.setChecked(not self.is_locked)
             self.act_move.blockSignals(False)
@@ -1654,6 +1764,7 @@ class DesktopTodoWidget(QtWidgets.QWidget):
             pass
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
+        self._end_edit_lease(sync_geometry=False)
         self._save_config()
         super().closeEvent(event)
 
@@ -1692,7 +1803,7 @@ def main() -> None:
             return  # a copy is already running: exit quietly with code 0
     elif not args.selftest:
         _single_instance_mutex = ctypes.windll.kernel32.CreateMutexW(
-            None, False, "Local" + chr(92) + paths.INSTANCE_KEY
+            None, False, "Local" + chr(92) + widget_core.config.instance_key(paths.INSTANCE_KEY)
         )
         if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
             _focus_existing_widget(WINDOW_TITLE)
@@ -1720,6 +1831,12 @@ def main() -> None:
     widget = DesktopTodoWidget(args.todo_file, args.goals_file, args.config)
     if args.selftest:
         sys.exit(run_selftest(widget))
+    try:
+        widget_core.registry.register_widget(
+            widget_core.registry.todo_widget_spec(args.config)
+        )
+    except Exception:
+        pass
     widget.show()
     sys.exit(app.exec())
 

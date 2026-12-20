@@ -30,6 +30,26 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+REPO_ROOT = HERE.parent
+if not getattr(sys, "frozen", False) and str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+# Shared settings shell from widget_core (optional fallback when imported standalone).
+try:
+    from widget_core.config import read_background_config  # type: ignore
+    from widget_core.layout_lock import LayoutLockClient  # type: ignore
+    from widget_core.settings_shell import (  # type: ignore
+        SETTINGS_STYLE,
+        AppearanceSection,
+        BehaviorLayoutSection,
+    )
+except Exception:  # pragma: no cover - standalone fallback
+    read_background_config = None  # type: ignore
+    LayoutLockClient = None  # type: ignore
+    SETTINGS_STYLE = ""
+    AppearanceSection = None  # type: ignore
+    BehaviorLayoutSection = None  # type: ignore
+
 # The helper modules may be missing while they are being written; keep importing.
 try:
     from providers import registry  # type: ignore
@@ -215,14 +235,30 @@ class SettingsWindow(QtWidgets.QDialog):
     providers_changed = QtCore.Signal()
     # Emits the chosen image path, or "" to go back to the desktop wallpaper.
     background_chosen = QtCore.Signal(str)
+    # Emits (changed_bg_dict, changed_opacity_percent_or_None).
+    appearance_changed = QtCore.Signal(dict, object)
+    # Emits changed behavior/layout checkbox values.
+    behavior_changed = QtCore.Signal(dict)
 
-    def __init__(self, parent: QtWidgets.QWidget | None = None,
-                 config_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        config_path: Path | None = None,
+        *,
+        background: dict[str, Any] | None = None,
+        card_opacity_percent: int | None = None,
+        locked: bool = True,
+        drag_on_desktop: bool = True,
+        autostart: bool = False,
+        layout_lock: Any = None,
+        on_appearance_apply: Any = None,
+        on_behavior_apply: Any = None,
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Usage Monitor settings")
         self.setMinimumSize(560, 520)
-        self.resize(600, 640)
-        self.setStyleSheet(STYLE)
+        self.resize(620, 660)
+        self.setStyleSheet(SETTINGS_STYLE or STYLE)
         self._config_path = config_path
         self._config: dict[str, Any] = {}
         self._status: dict[str, str] = {}        # instance_id -> last Test summary
@@ -235,15 +271,209 @@ class SettingsWindow(QtWidgets.QDialog):
         self._pool = QtCore.QThreadPool(self)
         self._signals = _TestSignals(self)
         self._signals.finished.connect(self._on_test_finished)
+        self._on_appearance_apply = on_appearance_apply
+        self._on_behavior_apply = on_behavior_apply
+        self._behavior_baseline: dict[str, bool] = {}
 
         self._stack = QtWidgets.QStackedWidget()
-        outer = QtWidgets.QVBoxLayout(self)
-        outer.setContentsMargins(20, 18, 20, 18)
-        outer.addWidget(self._stack)
         self._stack.addWidget(self._build_list_page())
         self._stack.addWidget(self._build_form_page())
 
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(20, 18, 20, 18)
+
+        self._tabs: QtWidgets.QTabWidget | None = None
+        self.tabs: QtWidgets.QTabWidget | None = None
+        self.appearance_section: Any = None
+        self.behavior_section: Any = None
+        self._apply_appearance_btn: QtWidgets.QPushButton | None = None
+        self._apply_behavior_btn: QtWidgets.QPushButton | None = None
+
+        if AppearanceSection is not None and BehaviorLayoutSection is not None:
+            self._tabs = QtWidgets.QTabWidget()
+            self.tabs = self._tabs
+
+            providers_tab = QtWidgets.QWidget()
+            providers_tab.setObjectName("settingsPage")
+            providers_lay = QtWidgets.QVBoxLayout(providers_tab)
+            providers_lay.setContentsMargins(12, 12, 12, 12)
+            providers_lay.addWidget(self._stack)
+            self._tabs.addTab(providers_tab, "Providers")
+
+            bg_data = (
+                dict(background)
+                if background is not None
+                else (read_background_config() if read_background_config is not None else {})
+            )
+            appearance_tab = QtWidgets.QWidget()
+            appearance_tab.setObjectName("settingsPage")
+            app_lay = QtWidgets.QVBoxLayout(appearance_tab)
+            app_lay.setContentsMargins(0, 0, 0, 0)
+            app_lay.setSpacing(8)
+            self.appearance_section = AppearanceSection(
+                bg_data,
+                fallback_tint=0.35,
+                card_opacity_percent=card_opacity_percent,
+            )
+            self.appearance_section.background_chosen.connect(self.background_chosen.emit)
+            app_lay.addWidget(self.appearance_section, 1)
+            app_foot = QtWidgets.QHBoxLayout()
+            app_foot.setContentsMargins(12, 0, 12, 12)
+            self._apply_appearance_btn = _button("Apply Appearance", primary=True)
+            self._apply_appearance_btn.clicked.connect(self._apply_appearance)
+            app_close_btn = _button("Close")
+            app_close_btn.clicked.connect(self.close)
+            app_foot.addWidget(self._apply_appearance_btn)
+            app_foot.addStretch(1)
+            app_foot.addWidget(app_close_btn)
+            app_lay.addLayout(app_foot)
+            self._tabs.addTab(appearance_tab, "Appearance")
+
+            lock_client = layout_lock
+            if lock_client is None and LayoutLockClient is not None:
+                lock_client = LayoutLockClient()
+            behavior_tab = QtWidgets.QWidget()
+            behavior_tab.setObjectName("settingsPage")
+            beh_lay = QtWidgets.QVBoxLayout(behavior_tab)
+            beh_lay.setContentsMargins(0, 0, 0, 0)
+            beh_lay.setSpacing(8)
+            self.behavior_section = BehaviorLayoutSection(
+                locked=locked,
+                drag_on_desktop=drag_on_desktop,
+                autostart=autostart,
+                layout_lock=lock_client,
+            )
+            self._behavior_baseline = self.behavior_section.values()
+            beh_lay.addWidget(self.behavior_section, 1)
+            beh_foot = QtWidgets.QHBoxLayout()
+            beh_foot.setContentsMargins(12, 0, 12, 12)
+            self._apply_behavior_btn = _button("Apply Layout & Startup", primary=True)
+            self._apply_behavior_btn.clicked.connect(self._apply_behavior)
+            beh_close_btn = _button("Close")
+            beh_close_btn.clicked.connect(self.close)
+            beh_foot.addWidget(self._apply_behavior_btn)
+            beh_foot.addStretch(1)
+            beh_foot.addWidget(beh_close_btn)
+            beh_lay.addLayout(beh_foot)
+            self._tabs.addTab(behavior_tab, "Layout & Startup")
+
+            outer.addWidget(self._tabs)
+        else:
+            outer.addWidget(self._stack)
+
         self.reload()
+
+    # ------------------------------------------------------------ shared tab helpers
+    def _apply_appearance(self) -> None:
+        """Emit and apply only changed Appearance keys, then advance baselines."""
+        if self.appearance_section is None:
+            return
+        updates = self.appearance_section.background_updates()
+        op_update = self.appearance_section.opacity_update()
+        if not updates and op_update is None:
+            return
+        if "image_path" in updates:
+            self.appearance_section._start_image = updates["image_path"]
+        if "blur_radius" in updates:
+            self.appearance_section._start_blur = float(updates["blur_radius"])
+        if "tint_opacity" in updates:
+            self.appearance_section._start_tint = float(updates["tint_opacity"])
+        if op_update is not None:
+            self.appearance_section._start_card_opacity = int(op_update)
+        self.appearance_changed.emit(updates, op_update)
+        if self._on_appearance_apply is not None:
+            self._on_appearance_apply(updates, op_update)
+
+    def _apply_behavior(self) -> None:
+        """Emit and apply only changed Layout & Startup checkbox values."""
+        if self.behavior_section is None:
+            return
+        current = self.behavior_section.values()
+        changed = {
+            key: val
+            for key, val in current.items()
+            if self._behavior_baseline.get(key) != val
+        }
+        if not changed:
+            return
+        self._behavior_baseline = dict(current)
+        self.behavior_changed.emit(changed)
+        if self._on_behavior_apply is not None:
+            self._on_behavior_apply(changed)
+
+    def sync_external_state(
+        self,
+        *,
+        background: dict[str, Any] | None = None,
+        card_opacity_percent: int | None = None,
+        locked: bool | None = None,
+        drag_on_desktop: bool | None = None,
+        autostart: bool | None = None,
+        layout_lock: Any = None,
+        on_appearance_apply: Any = None,
+        on_behavior_apply: Any = None,
+    ) -> None:
+        """Refresh Appearance and Layout & Startup sections when reopening."""
+        if on_appearance_apply is not None:
+            self._on_appearance_apply = on_appearance_apply
+        if on_behavior_apply is not None:
+            self._on_behavior_apply = on_behavior_apply
+        if self.appearance_section is not None and background is not None:
+            sec = self.appearance_section
+            img = str(background.get("image_path") or "")
+            sec._image_path = img
+            sec._start_image = img
+            sec._show_image()
+            try:
+                blur = float(background.get("blur_radius", 6.0))
+            except (TypeError, ValueError):
+                blur = 6.0
+            sec._start_blur = blur
+            sec.blur_slider.blockSignals(True)
+            sec.blur_slider.setValue(max(0, min(60, int(round(blur)))))
+            sec.blur_slider.blockSignals(False)
+            sec.blur_value.setText(f"{sec.blur_slider.value()} px")
+            try:
+                tint = float(background.get("tint_opacity", 0.35))
+            except (TypeError, ValueError):
+                tint = 0.35
+            sec._start_tint = tint
+            sec.tint_slider.blockSignals(True)
+            sec.tint_slider.setValue(max(0, min(95, int(round(tint * 100)))))
+            sec.tint_slider.blockSignals(False)
+            sec.tint_value.setText(f"{sec.tint_slider.value()} %")
+        if (
+            self.appearance_section is not None
+            and card_opacity_percent is not None
+            and self.appearance_section.opacity_slider is not None
+        ):
+            op = int(card_opacity_percent)
+            self.appearance_section._start_card_opacity = op
+            self.appearance_section.opacity_slider.blockSignals(True)
+            self.appearance_section.opacity_slider.setValue(max(20, min(100, op)))
+            self.appearance_section.opacity_slider.blockSignals(False)
+            if self.appearance_section.opacity_value is not None:
+                self.appearance_section.opacity_value.setText(
+                    f"{self.appearance_section.opacity_slider.value()} %"
+                )
+        if self.behavior_section is not None:
+            bsec = self.behavior_section
+            if layout_lock is not None:
+                bsec._layout_lock = layout_lock
+            if locked is not None:
+                bsec.lock_check.blockSignals(True)
+                bsec.lock_check.setChecked(bool(locked))
+                bsec.lock_check.blockSignals(False)
+            if drag_on_desktop is not None and bsec.drag_on_desktop_check is not None:
+                bsec.drag_on_desktop_check.blockSignals(True)
+                bsec.drag_on_desktop_check.setChecked(bool(drag_on_desktop))
+                bsec.drag_on_desktop_check.blockSignals(False)
+            if autostart is not None and bsec.autostart_check is not None:
+                bsec.autostart_check.blockSignals(True)
+                bsec.autostart_check.setChecked(bool(autostart))
+                bsec.autostart_check.blockSignals(False)
+            self._behavior_baseline = bsec.values()
+            bsec.refresh_global_status()
 
     # ------------------------------------------------------------ config helpers
     def _load(self) -> dict[str, Any]:
@@ -509,6 +739,8 @@ class SettingsWindow(QtWidgets.QDialog):
         self._picker.setVisible(True)
         self._picker_caption.setVisible(True)
         self._fill_picker()
+        if self._tabs is not None:
+            self._tabs.setCurrentIndex(0)
         self._stack.setCurrentIndex(1)
 
     def start_edit(self, instance_id: str) -> None:
@@ -522,6 +754,8 @@ class SettingsWindow(QtWidgets.QDialog):
         self._picker_caption.setVisible(False)
         self._fill_picker(selected=inst.kind)
         self._build_form(registry.get_kind(inst.kind), inst)
+        if self._tabs is not None:
+            self._tabs.setCurrentIndex(0)
         self._stack.setCurrentIndex(1)
 
     def _back_to_list(self) -> None:
@@ -879,7 +1113,13 @@ class SettingsWindow(QtWidgets.QDialog):
         self._stack.setCurrentIndex(0)
         self.providers_changed.emit()
 
-    # ------------------------------------------------------------ keyboard
+    # ------------------------------------------------------------ keyboard & close
+    def closeEvent(self, event: QtGui.QCloseEvent) -> None:
+        """Apply any unsaved Appearance or Layout & Startup changes on close."""
+        self._apply_appearance()
+        self._apply_behavior()
+        super().closeEvent(event)
+
     def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
         """Esc closes the window; Enter does nothing (it must never save by accident)."""
         if event.key() in (QtCore.Qt.Key.Key_Return, QtCore.Qt.Key.Key_Enter):
@@ -891,14 +1131,45 @@ class SettingsWindow(QtWidgets.QDialog):
 _shared_window: SettingsWindow | None = None
 
 
-def open_settings(parent: QtWidgets.QWidget | None = None) -> SettingsWindow:
+def open_settings(
+    parent: QtWidgets.QWidget | None = None,
+    *,
+    background: dict[str, Any] | None = None,
+    card_opacity_percent: int | None = None,
+    locked: bool = True,
+    drag_on_desktop: bool = True,
+    autostart: bool = False,
+    layout_lock: Any = None,
+    on_appearance_apply: Any = None,
+    on_behavior_apply: Any = None,
+) -> SettingsWindow:
     """Show the single shared settings window (create once, then raise it)."""
     global _shared_window
     if _shared_window is None:
-        _shared_window = SettingsWindow(parent)
+        _shared_window = SettingsWindow(
+            parent,
+            background=background,
+            card_opacity_percent=card_opacity_percent,
+            locked=locked,
+            drag_on_desktop=drag_on_desktop,
+            autostart=autostart,
+            layout_lock=layout_lock,
+            on_appearance_apply=on_appearance_apply,
+            on_behavior_apply=on_behavior_apply,
+        )
         _shared_window.destroyed.connect(lambda *_: _clear_shared())
     else:
         _shared_window.reload()
+        _shared_window.sync_external_state(
+            background=background,
+            card_opacity_percent=card_opacity_percent,
+            locked=locked,
+            drag_on_desktop=drag_on_desktop,
+            autostart=autostart,
+            layout_lock=layout_lock,
+            on_appearance_apply=on_appearance_apply,
+            on_behavior_apply=on_behavior_apply,
+        )
     _shared_window.show()
     _shared_window.raise_()
     _shared_window.activateWindow()

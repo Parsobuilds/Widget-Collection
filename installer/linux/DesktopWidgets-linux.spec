@@ -15,11 +15,23 @@ KEYRING_LINUX = ["keyring.backends.SecretService", "keyring.backends.kwallet",
                  "keyring.backends.libsecret", "secretstorage", "jeepney",
                  "jeepney.io.blocking"]
 
+WIDGET_CORE_HIDDEN = [
+    "widget_core",
+    "widget_core.config",
+    "widget_core.geometry",
+    "widget_core.layout_lock",
+    "widget_core.menu",
+    "widget_core.mouse_hook",
+    "widget_core.registry",
+    "widget_core.settings_shell",
+    "widget_core.contract",
+]
+
 
 def widget(name, directory, script, hidden, datas):
     source = ROOT / directory
     analysis = Analysis(
-        [str(source / script)], pathex=[str(source)],
+        [str(source / script)], pathex=[str(source), str(ROOT)],
         binaries=[], datas=datas, hiddenimports=hidden,
         hookspath=[], runtime_hooks=[], excludes=["tkinter", "unittest"],
         noarchive=False,
@@ -35,7 +47,7 @@ todo_source = ROOT / "todo-widget" / "app"
 todo, todo_exe = widget(
     "TodoWidget", "todo-widget/app", "todo_widget.py",
     ["glass_theme", "paths", "todo_manager", "goals_manager", "goals_tab",
-     "snap_widgets", "setup_startup"],
+     "snap_widgets", "setup_startup", "todo_settings_dialog"] + WIDGET_CORE_HIDDEN,
     [(str(todo_source / "todo_icon.png"), "."),
      (str(todo_source / "todo" / "To Do List.txt"), "todo")],
 )
@@ -46,13 +58,13 @@ usage, usage_exe = widget(
      "providers.claude_code", "providers.codex", "providers.antigravity",
      "providers.nanogpt", "providers.nanogpt_sub", "providers.openrouter", "providers.deepseek",
      "providers.google_ai_studio_t3", "providers.custom_json",
-     "providers.manual_budget"] + KEYRING_LINUX,
+     "providers.manual_budget"] + KEYRING_LINUX + WIDGET_CORE_HIDDEN,
     [],
 )
 monitor, monitor_exe = widget(
     "DesktopMonitor", "desktop-monitor", "desktop_monitor.py",
     ["settings_dialog", "disk_alert", "psutil", "pynvml", "PIL.Image",
-     "PIL.ImageDraw", "PIL.ImageFilter", "PIL.ImageEnhance"],
+     "PIL.ImageDraw", "PIL.ImageFilter", "PIL.ImageEnhance"] + WIDGET_CORE_HIDDEN,
     [],
 )
 companion_source = ROOT / "mobile-companion"
@@ -60,7 +72,7 @@ companion, companion_exe = widget(
     "CompanionServer", "mobile-companion", "sync_server.py",
     ["flask", "werkzeug", "jinja2", "markupsafe", "itsdangerous", "click",
      "blinker", "segno", "psutil", "pynvml", "todo_manager", "goals_manager",
-     "provider_config", "cache", "models", "usage_monitor"] + KEYRING_LINUX,
+     "provider_config", "cache", "models", "usage_monitor"] + KEYRING_LINUX + WIDGET_CORE_HIDDEN,
     [(str(companion_source / "www"), "mobile_www")],
 )
 # Each EXE keeps its own PYZ. COLLECT deduplicates the shared binaries into one _internal.

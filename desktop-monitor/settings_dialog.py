@@ -14,6 +14,7 @@ import os
 
 from PySide6 import QtCore, QtWidgets
 from PySide6.QtCore import QStandardPaths
+from widget_core.settings_shell import SETTINGS_STYLE, AppearanceSection, BehaviorLayoutSection
 
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.webp *.bmp)"
 
@@ -50,11 +51,26 @@ class SettingsDialog(QtWidgets.QDialog):
         self._start_tint = self._number(self._bg.get("tint_opacity"),
                                         self._number(config.get("opacity"), 0.5))
 
+        self.setStyleSheet(SETTINGS_STYLE)
         layout = QtWidgets.QVBoxLayout(self)
-        layout.addWidget(self._build_feed_box())
-        layout.addWidget(self._build_drives_box())
-        layout.addWidget(self._build_alert_box())
-        layout.addWidget(self._build_background_box())
+        self.tabs = QtWidgets.QTabWidget()
+        monitor = QtWidgets.QWidget()
+        monitor_layout = QtWidgets.QVBoxLayout(monitor)
+        monitor_layout.addWidget(self._build_feed_box())
+        monitor_layout.addWidget(self._build_drives_box())
+        monitor_layout.addWidget(self._build_alert_box())
+        monitor_layout.addStretch(1)
+        self.tabs.addTab(monitor, "Monitor")
+        self.appearance = AppearanceSection(self._bg, fallback_tint=self._start_tint)
+        self.image_label = self.appearance.image_label
+        self.blur_slider, self.blur_value = self.appearance.blur_slider, self.appearance.blur_value
+        self.tint_slider, self.tint_value = self.appearance.tint_slider, self.appearance.tint_value
+        self.tabs.addTab(self.appearance, "Appearance")
+        self.behavior = BehaviorLayoutSection(locked=bool(config.get("locked", True)),
+            drag_on_desktop=bool(config.get("drag_on_desktop", True)),
+            autostart=bool(config.get("autostart", False)))
+        self.tabs.addTab(self.behavior, "Layout & Startup")
+        layout.addWidget(self.tabs)
         buttons = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -182,15 +198,10 @@ class SettingsDialog(QtWidgets.QDialog):
         self.image_label.setToolTip(self._image_path)
 
     def _choose_image(self) -> None:
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self, "Choose Widget Background Image", pictures_dir(), IMAGE_FILTER)
-        if path and os.path.isfile(path):
-            self._image_path = path
-            self._show_image()
+        self.appearance._choose_image()
 
     def _clear_image(self) -> None:
-        self._image_path = ""
-        self._show_image()
+        self.appearance._clear_image()
 
     # -- results --------------------------------------------------------------
     def config_updates(self) -> dict:
@@ -205,13 +216,8 @@ class SettingsDialog(QtWidgets.QDialog):
             "disk_alert_gb": float(self.alert_gb.value()),
         }
 
+    def behavior_updates(self) -> dict:
+        return self.behavior.values()
+
     def background_updates(self) -> dict:
-        """Keys of widget_background.json the user changed (empty dict = leave the file alone)."""
-        updates: dict = {}
-        if self._image_path != self._start_image:
-            updates["image_path"] = self._image_path
-        if self.blur_slider.value() != int(round(self._start_blur)):
-            updates["blur_radius"] = float(self.blur_slider.value())
-        if self.tint_slider.value() != int(round(self._start_tint * 100)):
-            updates["tint_opacity"] = round(self.tint_slider.value() / 100.0, 2)
-        return updates
+        return self.appearance.background_updates()

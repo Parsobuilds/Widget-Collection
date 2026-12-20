@@ -490,6 +490,52 @@ class SettingsWindowTests(unittest.TestCase):
             self.assertNotIn(banned, src)
         self.assertIsNotNone(win)
 
+    def test_tabs_appearance_and_layout_startup_honest_lock_status(self) -> None:
+        with mock.patch.dict(os.environ, {"DESKTOP_LAYOUT_LOCK_DIR": ""}):
+            win = self.make()
+            self.assertIsNotNone(win._tabs)
+            tab_labels = [win._tabs.tabText(i) for i in range(win._tabs.count())]
+            self.assertEqual(tab_labels, ["Providers", "Appearance", "Layout & Startup"])
+            self.assertIsNotNone(win.appearance_section)
+            self.assertIsNotNone(win.behavior_section)
+            self.assertIn("Unavailable", win.behavior_section.global_status_label.text())
+            self.assertFalse(win.behavior_section.rearrange_btn.isEnabled())
+            self.assertFalse(win.behavior_section.save_lock_btn.isEnabled())
+            self.assertFalse(win.behavior_section.unlock_btn.isEnabled())
+
+    def test_appearance_and_behavior_apply_and_bg_forwarding(self) -> None:
+        appearance_calls: list[tuple[dict, object]] = []
+        behavior_calls: list[dict] = []
+        with mock.patch.dict(os.environ, {"DESKTOP_LAYOUT_LOCK_DIR": ""}):
+            win = settings_window.SettingsWindow(
+                background={"image_path": "", "blur_radius": 6.0, "tint_opacity": 0.35},
+                card_opacity_percent=75,
+                locked=True,
+                drag_on_desktop=True,
+                autostart=False,
+                on_appearance_apply=lambda upd, op: appearance_calls.append((upd, op)),
+                on_behavior_apply=lambda vals: behavior_calls.append(vals),
+            )
+            self.addCleanup(win.deleteLater)
+            got_bg: list[str] = []
+            win.background_chosen.connect(got_bg.append)
+            win.appearance_section.background_chosen.emit("sample.png")
+            self.assertEqual(got_bg, ["sample.png"])
+
+            win.appearance_section.blur_slider.setValue(18)
+            win.appearance_section.opacity_slider.setValue(90)
+            win._apply_appearance_btn.click()
+            self.assertEqual(appearance_calls, [({"blur_radius": 18.0}, 90)])
+
+            win.behavior_section.lock_check.setChecked(False)
+            win._apply_behavior_btn.click()
+            self.assertEqual(behavior_calls, [{"locked": False}])
+
+            # Closing after Apply must not invoke either callback a second time.
+            win.close()
+            self.assertEqual(len(appearance_calls), 1)
+            self.assertEqual(len(behavior_calls), 1)
+
     def test_screenshots(self) -> None:
         """Save fake-data screenshots for a visual check."""
         SHOTS.mkdir(exist_ok=True)

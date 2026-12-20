@@ -1,0 +1,390 @@
+--- a/weather_widget/weather_widget.py
++++ b/weather_widget/weather_widget.py
+@@ -1,56 +1,364 @@
++from __future__ import annotations
++
++import os
++import subprocess
+ import sys
+-import subprocess
+ from pathlib import Path
++
+ from PySide6 import QtCore, QtGui, QtWidgets
++from PySide6.QtCore import Qt
+ 
+ # Configuration
+-APP_DIR = Path(__file__).parent.absolute()
++APP_DIR = Path(__file__).resolve().parent
+ WEATHER_SCRIPT = APP_DIR / "weather_summarizer.py"
++REPO_ROOT = APP_DIR.parent
++if not getattr(sys, "frozen", False) and str(REPO_ROOT) not in sys.path:
++    sys.path.insert(0, str(REPO_ROOT))
++
++from widget_core.config import (  # noqa: E402
++    app_data_dir,
++    load_json_config,
++    read_background_config,
++    save_background_config,
++    save_json_config,
++)
++from widget_core.geometry import (  # noqa: E402
++    CardInteractionController,
++    EdgeMargins,
++    clamp_to_screens,
++)
++from widget_core.layout_lock import LayoutLockClient  # noqa: E402
++from widget_core.menu import (  # noqa: E402
++    MenuActionDef,
++    MenuSpec,
++    build_widget_menu,
++    popup_card_menu,
++)
++from widget_core.registry import register_widget, weather_summary_spec  # noqa: E402
++from widget_core.settings_shell import (  # noqa: E402
++    AppearanceSection,
++    BehaviorLayoutSection,
++    WidgetSettingsShell,
++    pictures_dir,
++)
++
++WINDOW_TITLE = "Weather Summary"
++MIN_SIZE = (260, 150)
++MAX_SIZE = (700, 600)
++
++DEFAULT_CONFIG: dict = {
++    "x": -5234,
++    "y": 1996,
++    "w": 320,
++    "h": 150,
++    "locked": False,
++    "always_on_top": True,
++    "opacity": 85,
++    "autostart": False,
++}
++
+ 
+ class WeatherWidget(QtWidgets.QWidget):
+     """A compact frosted-glass card showing the weather summary."""
+-    
+-    def __init__(self):
++
++    def __init__(
++        self,
++        config_path: str | Path | None = None,
++        *,
++        layout_lock: LayoutLockClient | None = None,
++        register: bool = True,
++        auto_refresh: bool = True,
++    ) -> None:
+         super().__init__()
+-        self.setWindowTitle("Weather Summary")
+-        self.setWindowFlags(QtCore.Qt.FramelessWindowHint | QtCore.Qt.Tool | QtCore.Qt.WindowStaysOnTopHint)
+-        self.setAttribute(QtCore.Qt.WA_TranslucentBackground)
+-        
+-        self.setFixedSize(320, 150)
+-        self.move(-5234, 1996)
+-        
++        self.setWindowTitle(WINDOW_TITLE)
++        self.config_path = (
++            Path(config_path)
++            if config_path
++            else (app_data_dir("WeatherSummary") / "config.json")
++        )
++        self.layout_lock = layout_lock or LayoutLockClient()
++        self.spec = weather_summary_spec(self.config_path)
++        self.config = load_json_config(self.config_path, DEFAULT_CONFIG)
++
++        self._apply_window_flags()
++        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
++        self.setMouseTracking(True)
++        self.setMinimumSize(*MIN_SIZE)
++        self.setMaximumSize(*MAX_SIZE)
++
++        w = max(MIN_SIZE[0], min(MAX_SIZE[0], int(self.config.get("w", 320))))
++        h = max(MIN_SIZE[1], min(MAX_SIZE[1], int(self.config.get("h", 150))))
++        screens = [
++            (
++                s.availableGeometry().x(),
++                s.availableGeometry().y(),
++                s.availableGeometry().width(),
++                s.availableGeometry().height(),
++            )
++            for s in QtGui.QGuiApplication.screens()
++        ]
++        primary = QtGui.QGuiApplication.primaryScreen()
++        fallback = (
++            (
++                primary.availableGeometry().x(),
++                primary.availableGeometry().y(),
++                primary.availableGeometry().width(),
++                primary.availableGeometry().height(),
++            )
++            if primary is not None
++            else None
++        )
++        x, y = clamp_to_screens(
++            int(self.config.get("x", -5234)),
++            int(self.config.get("y", 1996)),
++            w,
++            h,
++            screens,
++            fallback_rect=fallback,
++        )
++        self.setGeometry(x, y, w, h)
++
++        self._save_timer = QtCore.QTimer(self)
++        self._save_timer.setSingleShot(True)
++        self._save_timer.setInterval(250)
++        self._save_timer.timeout.connect(self.save_config)
++
+         self.layout = QtWidgets.QVBoxLayout(self)
+         self.layout.setContentsMargins(20, 20, 20, 20)
+-        
++
+         self.title = QtWidgets.QLabel("Weather")
+         self.title.setStyleSheet("font-size: 18px; font-weight: bold; color: #E8ECF2;")
+         self.layout.addWidget(self.title)
+-        
++
+         self.summary_label = QtWidgets.QLabel("Fetching...")
+         self.summary_label.setWordWrap(True)
+         self.summary_label.setStyleSheet("font-size: 14px; color: #AEB8CC;")
+-        self.layout.addWidget(self.summary_label)
+-        
++        self.layout.addWidget(self.summary_label, 1)
++
+         self.refresh_btn = QtWidgets.QPushButton("Refresh")
+         self.refresh_btn.setFixedWidth(80)
+         self.refresh_btn.clicked.connect(self.update_weather)
+         self.layout.addWidget(self.refresh_btn)
+-        
+-        self.update_weather()
+-
+-    def update_weather(self):
++
++        self.interaction = CardInteractionController(
++            self,
++            is_locked=lambda: bool(self.config.get("locked", False)),
++            min_size=MIN_SIZE,
++            max_size=MAX_SIZE,
++            margins=EdgeMargins(left=12, right=12, top=12, bottom=12, corner_grip=20),
++            on_geometry_changed=self._on_geometry_changed,
++            on_geometry_committed=self._on_geometry_committed,
++            layout_lock=self.layout_lock,
++            widget_key_fn=lambda: self.spec.lock_key(),
++        )
++
++        self.menu_handles = build_widget_menu(
++            MenuSpec(
++                is_locked=lambda: bool(self.config.get("locked", False)),
++                set_locked=self.set_locked,
++                on_settings=self.open_settings,
++                opacity_presets=(40, 60, 75, 90, 100),
++                get_opacity_percent=lambda: int(self.config.get("opacity", 85)),
++                set_opacity_percent=self.set_opacity_percent,
++                on_set_blur=lambda r: save_background_config({"blur_radius": float(r)}),
++                on_choose_bg=self._choose_background,
++                on_reset_bg=lambda: save_background_config({"image_path": ""}),
++                get_autostart=lambda: bool(self.config.get("autostart", False)),
++                set_autostart=self._set_autostart,
++                layout_lock=self.layout_lock,
++                on_quit=self._quit_app,
++                top_actions=(
++                    MenuActionDef("Refresh weather now", self.update_weather, tag="refresh"),
++                ),
++                placement_actions=(
++                    MenuActionDef(
++                        "Always On Top",
++                        self.set_always_on_top,
++                        checkable=True,
++                        is_checked=lambda: bool(self.config.get("always_on_top", True)),
++                        tag="always_on_top",
++                    ),
++                ),
++            ),
++            parent=self,
++        )
++        self.context_menu = self.menu_handles.menu
++
++        if register:
++            register_widget(self.spec)
++
++        if auto_refresh:
++            self.update_weather()
++
++    def _apply_window_flags(self) -> None:
++        was_visible = self.isVisible()
++        flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
++        if self.config.get("always_on_top", True):
++            flags |= Qt.WindowType.WindowStaysOnTopHint
++        self.setWindowFlags(flags)
++        if was_visible:
++            self.show()
++
++    def _quit_app(self) -> None:
++        app = QtWidgets.QApplication.instance()
++        if app is not None:
++            app.quit()
++
++    def save_config(self) -> None:
++        self.config["x"] = self.x()
++        self.config["y"] = self.y()
++        self.config["w"] = self.width()
++        self.config["h"] = self.height()
++        save_json_config(self.config_path, self.config, preserve_disk_unknown=True)
++
++    def _on_geometry_changed(self, _x: int, _y: int, _w: int, _h: int) -> None:
++        self._save_timer.start()
++
++    def _on_geometry_committed(self, x: int, y: int, w: int, h: int) -> None:
++        self._save_timer.stop()
++        self.save_config()
++        self.layout_lock.sync_widget_geometry(self.spec.lock_key(), x, y, w, h)
++
++    def set_locked(self, locked: bool) -> None:
++        self.config["locked"] = bool(locked)
++        if locked:
++            self.interaction.cancel()
++        self.save_config()
++        self.layout_lock.sync_widget_geometry(
++            self.spec.lock_key(), self.x(), self.y(), self.width(), self.height()
++        )
++        self.update()
++
++    def set_always_on_top(self, enabled: bool) -> None:
++        self.config["always_on_top"] = bool(enabled)
++        self._apply_window_flags()
++        self.save_config()
++
++    def set_opacity_percent(self, percent: int) -> None:
++        self.config["opacity"] = max(20, min(100, int(percent)))
++        self.save_config()
++        self.update()
++
++    def _set_autostart(self, enabled: bool) -> None:
++        self.config["autostart"] = bool(enabled)
++        self.save_config()
++
++    def _choose_background(self) -> None:
++        path, _ = QtWidgets.QFileDialog.getOpenFileName(
++            self,
++            "Choose Widget Background Image",
++            pictures_dir(),
++            "Images (*.png *.jpg *.jpeg *.webp *.bmp)",
++        )
++        if path and os.path.isfile(path):
++            save_background_config({"image_path": path})
++
++    def build_settings_dialog(self) -> WidgetSettingsShell:
++        weather_tab = QtWidgets.QWidget()
++        weather_tab.setObjectName("settingsPage")
++        form = QtWidgets.QFormLayout(weather_tab)
++        script_label = QtWidgets.QLabel(str(WEATHER_SCRIPT))
++        script_label.setProperty("role", "muted")
++        script_label.setWordWrap(True)
++        form.addRow("Summarizer script", script_label)
++        refresh_now = QtWidgets.QPushButton("Refresh weather now")
++        refresh_now.setAutoDefault(False)
++        refresh_now.clicked.connect(self.update_weather)
++        form.addRow("Action", refresh_now)
++
++        appearance = AppearanceSection(
++            read_background_config(),
++            card_opacity_percent=int(self.config.get("opacity", 85)),
++        )
++        behavior = BehaviorLayoutSection(
++            locked=bool(self.config.get("locked", False)),
++            autostart=bool(self.config.get("autostart", False)),
++            always_on_top=bool(self.config.get("always_on_top", True)),
++            layout_lock=self.layout_lock,
++        )
++        return WidgetSettingsShell(
++            f"{WINDOW_TITLE} Settings",
++            "Configure weather refresh, shared appearance, and layout options.",
++            primary_tab_title="Weather",
++            primary_widget=weather_tab,
++            appearance=appearance,
++            behavior=behavior,
++            parent=self,
++        )
++
++    def open_settings(self) -> None:
++        dlg = self.build_settings_dialog()
++        if dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted:
++            prev_top = bool(self.config.get("always_on_top", True))
++            vals = dlg.behavior.values() if dlg.behavior else {}
++            self.config.update(vals)
++            if bool(self.config.get("always_on_top", True)) != prev_top:
++                self._apply_window_flags()
++            if self.config.get("locked"):
++                self.interaction.cancel()
++            bg_upd = dlg.appearance.background_updates() if dlg.appearance else {}
++            if bg_upd:
++                save_background_config(bg_upd)
++            op = dlg.appearance.opacity_update() if dlg.appearance else None
++            if op is not None:
++                self.config["opacity"] = op
++            self.save_config()
++            self.layout_lock.sync_widget_geometry(
++                self.spec.lock_key(), self.x(), self.y(), self.width(), self.height()
++            )
++            self.update()
++
++    def update_weather(self) -> None:
+         self.summary_label.setText("Updating...")
+         try:
+-            # Run the weather script and capture output
+             result = subprocess.run(
+                 [sys.executable, str(WEATHER_SCRIPT)],
+                 capture_output=True,
+                 text=True,
+-                check=True
++                check=True,
++                timeout=30,
+             )
+-            self.summary_label.setText(result.stdout.strip())
++            text = result.stdout.strip()
++            self.summary_label.setText(text or "No weather summary available.")
+         except Exception as e:
+-            self.summary_label.setText(f"Error: {str(e)}")
++            self.summary_label.setText(f"Error: {e}")
++
++    def paintEvent(self, _event: QtGui.QPaintEvent) -> None:
++        painter = QtGui.QPainter(self)
++        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
++        rect = QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
++        path = QtGui.QPainterPath()
++        path.addRoundedRect(rect, 12.0, 12.0)
++
++        opacity_pct = max(20, min(100, int(self.config.get("opacity", 85))))
++        alpha = int(round(255 * (opacity_pct / 100.0)))
++        painter.fillPath(path, QtGui.QColor(16, 18, 24, alpha))
++        painter.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 32), 1.0))
++        painter.drawPath(path)
++
++    def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:
++        if self.interaction.handle_mouse_press(event):
++            return
++        super().mousePressEvent(event)
++
++    def mouseMoveEvent(self, event: QtGui.QMouseEvent) -> None:
++        if self.interaction.handle_mouse_move(event):
++            return
++        super().mouseMoveEvent(event)
++
++    def mouseReleaseEvent(self, event: QtGui.QMouseEvent) -> None:
++        if self.interaction.handle_mouse_release(event):
++            return
++        super().mouseReleaseEvent(event)
++
++    def contextMenuEvent(self, event: QtGui.QContextMenuEvent) -> None:
++        popup_card_menu(self.context_menu, event.globalPos())
++        event.accept()
++
++    def hideEvent(self, event: QtGui.QHideEvent) -> None:
++        self.interaction.cancel()
++        super().hideEvent(event)
++
+ 
+ if __name__ == "__main__":
+     app = QtWidgets.QApplication(sys.argv)

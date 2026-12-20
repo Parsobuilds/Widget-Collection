@@ -50,7 +50,7 @@ TODO_APP_DIR = REPO_ROOT / "todo-widget" / "app"
 DESKTOP_MONITOR_DIR = REPO_ROOT / "desktop-monitor"
 USAGE_MONITOR_DIR = REPO_ROOT / "usage-monitor"
 
-for candidate in (TODO_APP_DIR, DESKTOP_MONITOR_DIR, USAGE_MONITOR_DIR):
+for candidate in (REPO_ROOT, TODO_APP_DIR, DESKTOP_MONITOR_DIR, USAGE_MONITOR_DIR):
     if candidate.is_dir() and str(candidate) not in sys.path:
         sys.path.insert(0, str(candidate))
 
@@ -1165,7 +1165,8 @@ def api_get_usage():
     if _wc_collect_rows is None or _usage_cache is None:
         return jsonify({"rows": [], "credits": [], "favourites": [], "warning": "usage-monitor unavailable"})
     force = request.args.get("force", "false").lower() == "true"
-    rows = _wc_collect_rows(cache=_usage_cache, force=force)
+    collected = _wc_collect_rows(cache=_usage_cache, force=force)
+    rows = collected[0] if isinstance(collected, tuple) else collected
     cfg = load_usage_config() if load_usage_config else {}
     favs = list(cfg.get("favourites") or [])
     credits = build_credit_rows(rows)

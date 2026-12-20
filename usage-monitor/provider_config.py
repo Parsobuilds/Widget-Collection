@@ -147,6 +147,10 @@ def _normalise(raw: Any) -> dict[str, Any]:
         config["version"] = version
         return config
 
+    for key, value in raw.items():
+        if key not in ("version", "poll_minutes", "providers"):
+            config[key] = copy.deepcopy(value)
+
     try:
         poll = int(raw.get("poll_minutes", DEFAULT_POLL_MINUTES))
         config["poll_minutes"] = min(max(poll, 1), 1440)
@@ -166,7 +170,12 @@ def _normalise(raw: Any) -> dict[str, Any]:
             instance.instance_id = new_instance_id({"providers": config["providers"]}, used_ids)
         used_ids.add(instance.instance_id)
         _drop_secret_settings(instance)
-        config["providers"].append(instance.to_dict())
+        normalised_entry = instance.to_dict()
+        secret_keys = _secret_keys_for(instance.kind)
+        for key, value in entry.items():
+            if key not in normalised_entry and key not in secret_keys:
+                normalised_entry[key] = copy.deepcopy(value)
+        config["providers"].append(normalised_entry)
     return config
 
 
@@ -274,9 +283,14 @@ def update_instance(config: dict[str, Any], instance: ProviderInstance) -> None:
     """Replace the entry with the same ``instance_id`` (in place)."""
     _check_no_secrets(instance)
     providers = config.setdefault("providers", [])
+    secret_keys = _secret_keys_for(instance.kind)
     for index, entry in enumerate(providers):
         if isinstance(entry, dict) and entry.get("instance_id") == instance.instance_id:
-            providers[index] = instance.to_dict()
+            updated = instance.to_dict()
+            for key, value in entry.items():
+                if key not in updated and key not in secret_keys:
+                    updated[key] = copy.deepcopy(value)
+            providers[index] = updated
             return
     raise KeyError(f"No provider with id {instance.instance_id}.")
 
