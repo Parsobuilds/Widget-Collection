@@ -53,13 +53,18 @@ Every shipped and future widget in `WidgetCollection` shares a single PySide6 me
    - Add any new widget entry points or helper modules to `installer/DesktopWidgets.spec` and `installer/linux/DesktopWidgets-linux.spec` (including `str(ROOT)` in `pathex` and `WIDGET_CORE_HIDDEN` in `hiddenimports`).
    - Run `widget_core.contract` checks in unit tests, including negative tests for missing/misordered menu items, invalid `WidgetSpec` registrations, unsafe `pythonw.exe` empty titles, invalid `pinned_restart`, and dropped unknown config keys.
 
-## 2. Reference Example
+## 2. Quick Start: Scaffold a New Widget
 
-See [`widget_core/examples/sample_widget.py`](../widget_core/examples/sample_widget.py) (`SampleNoteWidget`, window title `"Sample Future Widget"`) for the minimal end-to-end reference implementation.
+Generate a complete, runnable, `widget_core`-compliant widget folder (with frosted card, canonical menu, 8-direction resize/drag, settings dialog, OS autostart, `--selftest`, and contract tests) in one command:
 
-## 3. Weather Summary Prototype Patch
+```cmd
+python scripts\new_widget.py "My Weather Widget"
+```
 
-The pre-existing untracked `weather_widget/` folder is preserved untouched until its ownership and Git state are resolved. Adoption against `widget_core` is provided as a tested patch in [`docs/patches/weather_widget_unified.patch`](patches/weather_widget_unified.patch) (see [`docs/patches/README.md`](patches/README.md)).
+## 3. Reference Example & Weather Widget
+
+- Minimal reference example: [`widget_core/examples/sample_widget.py`](../widget_core/examples/sample_widget.py) (`SampleNoteWidget`, window title `"Sample Future Widget"`).
+- Adopted Weather Summary widget: [`weather_widget/weather_widget.py`](../weather_widget/weather_widget.py) and stdlib fetcher [`weather_widget/weather_summarizer.py`](../weather_widget/weather_summarizer.py) (editable location/coordinates, auto-refresh interval, optional local Ollama summary with automatic plain-English fallback, tray icon, and `--selftest`). The superseded patch note lives in [`docs/patches/README.md`](patches/README.md).
 
 ## 4. Platform Caveats
 
