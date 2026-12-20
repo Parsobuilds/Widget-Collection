@@ -128,7 +128,7 @@ class UnifiedMechanicsTests(unittest.TestCase):
         with mock.patch.object(dm, "save_config"), \
                 mock.patch.object(widget, "virtual_origin", return_value=(0, 0)), \
                 mock.patch.object(widget, "place_pinned"), \
-                mock.patch.object(dm.user32, "GetSystemMetrics", return_value=2560):
+                mock.patch.object(dm, "user32", mock.Mock(GetSystemMetrics=mock.Mock(return_value=2560))):
             widget.drag_to_physical(120, 140)
             self.assertTrue(widget._edit_active)
             widget.finish_drag()

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import ctypes
+import sys
 from typing import Callable, Iterable, Sequence
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -225,7 +227,7 @@ def build_widget_menu(spec: MenuSpec, parent: QtWidgets.QWidget | None = None) -
     act_g_status = global_menu.addAction("Global layout lock: Checking...")
     act_g_status.setEnabled(False)
     global_menu.addSeparator()
-    act_g_lock = global_menu.addAction("Save & Lock Desktop Layout")
+    act_g_lock = global_menu.addAction("Save && Lock Desktop Layout")
     act_g_lock.triggered.connect(lambda _c=False: lock_client.set_global_locked(True))
     act_g_unlock = global_menu.addAction("Unlock Desktop Layout")
     act_g_unlock.triggered.connect(lambda _c=False: lock_client.set_global_locked(False))
@@ -272,7 +274,7 @@ def build_widget_menu(spec: MenuSpec, parent: QtWidgets.QWidget | None = None) -
     # 7. Background & Blur submenu
     bg_menu: QtWidgets.QMenu | None = None
     if any((spec.on_set_blur, spec.on_choose_bg, spec.on_reset_bg)):
-        bg_menu = menu.addMenu("Background & Blur")
+        bg_menu = menu.addMenu("Background && Blur")
         bg_menu.setStyleSheet(MENU_STYLE)
         if spec.on_set_blur is not None:
             for label, radius in BLUR_PRESETS:
@@ -348,9 +350,40 @@ def build_widget_menu(spec: MenuSpec, parent: QtWidgets.QWidget | None = None) -
     )
 
 
+def _activate_popup_foreground(menu: QtWidgets.QMenu) -> None:
+    """Bring a popup menu to the foreground so outside clicks dismiss it on Windows."""
+    try:
+        menu.raise_()
+        menu.activateWindow()
+        if sys.platform != "win32":
+            return
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        hwnd = int(menu.winId())
+        if not hwnd:
+            return
+        if user32.SetForegroundWindow(hwnd):
+            return
+        fg_hwnd = int(user32.GetForegroundWindow() or 0)
+        if not fg_hwnd or fg_hwnd == hwnd:
+            return
+        fg_tid = int(user32.GetWindowThreadProcessId(fg_hwnd, None) or 0)
+        my_tid = int(kernel32.GetCurrentThreadId() or 0)
+        if fg_tid and my_tid and fg_tid != my_tid:
+            attached = bool(user32.AttachThreadInput(my_tid, fg_tid, True))
+            try:
+                user32.SetForegroundWindow(hwnd)
+            finally:
+                if attached:
+                    user32.AttachThreadInput(my_tid, fg_tid, False)
+    except Exception:
+        pass
+
+
 def popup_card_menu(menu: QtWidgets.QMenu | None, global_pos: QPoint | None = None) -> None:
     """Popup a widget menu reliably (including from WorkerW-pinned cards)."""
     if menu is None:
         return
     target = global_pos if global_pos is not None else QtGui.QCursor.pos()
     menu.popup(target)
+    _activate_popup_foreground(menu)

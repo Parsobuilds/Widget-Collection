@@ -14,11 +14,16 @@ if str(REPO_ROOT) not in sys.path:
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6 import QtWidgets  # noqa: E402
+from PySide6 import QtCore, QtWidgets  # noqa: E402
 
 from widget_core.contract import extract_menu_labels, validate_menu_contract  # noqa: E402
 from widget_core.layout_lock import GlobalLockStatus  # noqa: E402
-from widget_core.menu import MenuActionDef, MenuSpec, build_widget_menu  # noqa: E402
+from widget_core.menu import (  # noqa: E402
+    MenuActionDef,
+    MenuSpec,
+    build_widget_menu,
+    popup_card_menu,
+)
 from widget_core.settings_shell import (  # noqa: E402
     AppearanceSection,
     BehaviorLayoutSection,
@@ -131,6 +136,38 @@ class MenuAndSettingsTests(unittest.TestCase):
         self.assertEqual(behavior.values()["always_on_top"], True)
         self.assertFalse(behavior.rearrange_btn.isEnabled())
         self.assertIn("Unavailable", behavior.global_status_label.text())
+
+    def test_menu_ampersands_escaped_and_normalized_for_contract(self) -> None:
+        lock = self._fake_lock(available=True, locked=False, profile_exists=True)
+        handles = build_widget_menu(
+            MenuSpec(
+                is_locked=lambda: True,
+                set_locked=lambda _v: None,
+                on_settings=lambda: None,
+                opacity_presets=(60, 80, 100),
+                get_opacity_percent=lambda: 80,
+                set_opacity_percent=lambda _p: None,
+                on_set_blur=lambda _r: None,
+                get_autostart=lambda: False,
+                set_autostart=lambda _v: None,
+                layout_lock=lock,
+                on_quit=lambda: None,
+            )
+        )
+        assert handles.bg_menu is not None
+        self.assertEqual(handles.bg_menu.title(), "Background && Blur")
+        self.assertEqual(handles.global_save_lock.text(), "Save && Lock Desktop Layout")
+        self.assertIn("Background & Blur", extract_menu_labels(handles.menu))
+        self.assertEqual(validate_menu_contract(handles.menu), [])
+
+    def test_popup_card_menu_activates_foreground(self) -> None:
+        menu = QtWidgets.QMenu()
+        target = QtCore.QPoint(10, 10)
+        with mock.patch.object(menu, "popup") as mock_popup, \
+                mock.patch("widget_core.menu._activate_popup_foreground") as mock_activate:
+            popup_card_menu(menu, target)
+        mock_popup.assert_called_once_with(target)
+        mock_activate.assert_called_once_with(menu)
 
 
 if __name__ == "__main__":
