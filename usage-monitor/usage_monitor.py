@@ -85,6 +85,7 @@ from models import (
     build_credit_rows,
     ProviderSummary, build_provider_summaries, model_display_row, is_compact_row, uses_inline_metrics,
     is_header_window_row,
+    header_window_ids,
     format_reset_countdown,
 )
 from providers import registry
@@ -121,6 +122,7 @@ TAB_H = 22
 HEADER_H = 18
 SECTION_H = 16
 MODEL_ROW_H = 27
+PAIR_FAV_ROW_H = 58
 COMPACT_ROW_H = SECTION_H + 2
 CREDIT_CARD_H = 68
 GAP = 8
@@ -771,6 +773,16 @@ def collect_rows(
     return registry.collect_enabled(config, cache=cache, force=force)
 
 
+def is_paired_summary(summary: ProviderSummary) -> bool:
+    """True when a provider exposes both finite 5-hour and 7-day header windows."""
+    return (
+        summary.primary_percent is not None
+        and summary.secondary_percent is not None
+        and bool(summary.primary_id)
+        and bool(summary.secondary_id)
+    )
+
+
 def provider_count() -> int:
     """Number of providers in config.json (enabled or not)."""
     try:
@@ -906,6 +918,66 @@ class UsageMonitorWidget(QtWidgets.QWidget):
         save_config(self.config)
         self.update()
 
+    def toggle_star_pair(self, key_5h: str, key_7d: str) -> None:
+        """Toggle a provider's paired 5h/7d windows together (half-starred completes pair)."""
+        favs = list(self.config.get("favourites") or [])
+        if key_5h in favs and key_7d in favs:
+            favs = [k for k in favs if k not in (key_5h, key_7d)]
+        elif key_5h in favs:
+            if key_7d not in favs:
+                favs.insert(favs.index(key_5h) + 1, key_7d)
+        elif key_7d in favs:
+            if key_5h not in favs:
+                favs.insert(favs.index(key_7d), key_5h)
+        else:
+            favs.extend([key_5h, key_7d])
+        self.config["favourites"] = favs
+        save_config(self.config)
+        self.update()
+
+    def _favourite_entries(self) -> list[dict]:
+        """Group paired 5h/7d favourite keys into single entries while keeping others separate."""
+        fav_keys = list(self.config.get("favourites") or [])
+        if not fav_keys or not self._rows:
+            return []
+        by_key = {r.star_key: r for r in self._rows}
+        pair_by_key: dict[str, tuple[ProviderSummary, str, str]] = {}
+        for summary in build_provider_summaries(self._rows):
+            if summary.primary_id and summary.secondary_id:
+                k5 = f"{summary.provider_id}:{summary.primary_id}"
+                k7 = f"{summary.provider_id}:{summary.secondary_id}"
+                pair_by_key[k5] = (summary, k5, k7)
+                pair_by_key[k7] = (summary, k5, k7)
+        fav_set = set(fav_keys)
+        consumed: set[str] = set()
+        entries: list[dict] = []
+        for key in fav_keys:
+            if key in consumed:
+                continue
+            pair_info = pair_by_key.get(key)
+            if pair_info is not None:
+                summary, k5, k7 = pair_info
+                has5 = k5 in fav_set
+                has7 = k7 in fav_set
+                if (not has5 or summary.primary_percent is not None) and (
+                    not has7 or summary.secondary_percent is not None
+                ):
+                    keys = [k for k, present in ((k5, has5), (k7, has7)) if present]
+                    entries.append({
+                        "type": "pair",
+                        "summary": summary,
+                        "keys": keys,
+                        "all_keys": [k5, k7],
+                    })
+                    consumed.add(k5)
+                    consumed.add(k7)
+                    continue
+            row = by_key.get(key)
+            if row is not None:
+                entries.append({"type": "row", "row": row, "keys": [key]})
+            consumed.add(key)
+        return entries
+
     def show_models_menu(self, instance_id: str) -> None:
         """Drop down the models this provider offers, as T3 Code's picker lists them.
 
@@ -933,8 +1005,34 @@ class UsageMonitorWidget(QtWidgets.QWidget):
         menu.popup(QtGui.QCursor.pos())
 
     def move_favourite(self, star_key: str, delta: int) -> None:
-        """Move a starred row up (-1) or down (+1) in the user's own order."""
+        """Move a visible favourite card up (-1) or down (+1), preserving hidden slots."""
         favs = list(self.config.get("favourites") or [])
+        if delta not in (-1, 1):
+            return
+        entries = self._favourite_entries()
+        card_idx = next((i for i, e in enumerate(entries) if star_key in e["keys"]), -1)
+        if card_idx >= 0:
+            target = card_idx + delta
+            if not (0 <= target < len(entries)):
+                return
+            needed: dict[str, int] = {}
+            for entry in entries:
+                for key in entry["keys"]:
+                    needed[key] = needed.get(key, 0) + 1
+            slots: list[int] = []
+            for idx, key in enumerate(favs):
+                if needed.get(key, 0) > 0:
+                    slots.append(idx)
+                    needed[key] -= 1
+            reordered = list(entries)
+            reordered[card_idx], reordered[target] = reordered[target], reordered[card_idx]
+            values = [key for entry in reordered for key in entry["keys"]]
+            for slot, value in zip(slots, values):
+                favs[slot] = value
+            self.config["favourites"] = favs
+            save_config(self.config)
+            self.update()
+            return
         if star_key not in favs:
             return
         idx = favs.index(star_key)
@@ -1256,6 +1354,10 @@ class UsageMonitorWidget(QtWidgets.QWidget):
             self._scroll_y = 0
             save_config(self.config)
             self.update()
+        elif name.startswith("star_pair:"):
+            parts = name[10:].split("|", 1)
+            if len(parts) == 2:
+                self.toggle_star_pair(parts[0], parts[1])
         elif name.startswith("star:"):
             self.toggle_star(name[5:])
         elif name.startswith("models:"):
@@ -1494,11 +1596,14 @@ class UsageMonitorWidget(QtWidgets.QWidget):
         tab = self.active_tab()
         total_h = 0.0
         if tab == "favourites":
-            fav_keys = list(self.config.get("favourites") or [])
-            by_key = {r.star_key: r for r in self._rows}
-            starred_rows = [by_key[k] for k in fav_keys if k in by_key]
-            if starred_rows:
-                total_h = SECTION_H + 2 + len(starred_rows) * MODEL_ROW_H + 4
+            entries = self._favourite_entries()
+            if entries:
+                total_h = (
+                    SECTION_H
+                    + 2
+                    + sum(PAIR_FAV_ROW_H if e["type"] == "pair" else MODEL_ROW_H for e in entries)
+                    + 4
+                )
         elif tab == "credits":
             total_h = len(self._credits) * (SECTION_H + 50 + GAP)
         else:
@@ -1517,7 +1622,7 @@ class UsageMonitorWidget(QtWidgets.QWidget):
     def _draw_tabs(self, painter: QPainter, y: float) -> float:
         tab = self.active_tab()
         left = float(self._left())
-        fav_count = len(self.config.get("favourites") or [])
+        fav_count = len(self._favourite_entries()) if self._rows else len(self.config.get("favourites") or [])
         fav_label = f"FAV ({fav_count})" if fav_count else "FAVOURITES"
         fav_w = 68.0 if fav_count else 82.0
         self._pill(
@@ -1667,7 +1772,12 @@ class UsageMonitorWidget(QtWidgets.QWidget):
         # Right side of top line: explicit 5h + 7d (weekly) limits & reset time
         pct = row.percent_used
         if pct is not None and row.status != "no_data":
-            if show_reorder and row.provider_kind in ("claude_code", "codex"):
+            _primary_ids, secondary_ids = header_window_ids(row.provider_kind)
+            is_seven_day = (
+                row.model_id in secondary_ids
+                or "7-day" in (row.model_label or "").lower()
+            )
+            if show_reorder and row.provider_kind in ("claude_code", "codex") and not is_seven_day:
                 pct_str = f"5h {pct:.0f}%"
             elif row.provider_kind == "nanogpt_sub":
                 pct_str = f"{pct:g}%"
@@ -1785,6 +1895,7 @@ class UsageMonitorWidget(QtWidgets.QWidget):
              summary.secondary_resets_at, summary.secondary_reset_text),
         ) if value is not None]
         width = (right - left - 6 * (len(bars) - 1)) / len(bars) if bars else right - left
+        paired = is_paired_summary(summary)
         reading_color = C_AMBER if summary.status != "ok" else C_TEXT2
         if bars:
             # Each bar's own reading ("4% ↻ 3h 44m") sits just above its right end.
@@ -1795,8 +1906,22 @@ class UsageMonitorWidget(QtWidgets.QWidget):
                                     C_LABEL, max_width=max(20.0, width - first_w - 12))
             for index, reading in enumerate(readings):
                 bar_x = left + index * (width + 6)
-                self._text(painter, bar_x + width, y + 11, reading, qt_font(7), reading_color,
-                           align_right=True, max_width=width if index else width * 0.6)
+                pad_right = 16.0 if (paired and index == len(readings) - 1) else 0.0
+                max_w = max(40.0, width - pad_right) if index else width * 0.6
+                self._text(painter, bar_x + width - pad_right, y + 11, reading, qt_font(7), reading_color,
+                           align_right=True, max_width=max_w)
+            if paired:
+                k5 = f"{summary.provider_id}:{summary.primary_id}"
+                k7 = f"{summary.provider_id}:{summary.secondary_id}"
+                favs = self.config.get("favourites") or []
+                both = k5 in favs and k7 in favs
+                partial = (k5 in favs) != (k7 in favs)
+                self._text(
+                    painter, right, y + 11, "★" if both else "☆",
+                    qt_font(9, True), C_AMBER if (both or partial) else C_LABEL,
+                    align_right=True,
+                )
+                self._zones.append((QRectF(right - 15, y, 17, 15), f"star_pair:{k5}|{k7}"))
         else:
             reading = summary.status.replace("_", " ") if summary.status != "ok" else ""
             name_width = self._text(
@@ -1812,10 +1937,9 @@ class UsageMonitorWidget(QtWidgets.QWidget):
             for index, (value, name, window_id, _reset) in enumerate(bars):
                 bar_x = left + index * (width + 6)
                 self._draw_bar(painter, bar_x, y + 17, width, value)
-                # Each shared window (e.g. Claude's 5-hour limit) can be starred,
-                # using the same "provider:model" key as an ordinary row.
+                # Non-paired shared windows keep per-column stars; paired providers share the header star.
                 star_w = 0.0
-                if window_id:
+                if window_id and not paired:
                     star_key = f"{summary.provider_id}:{window_id}"
                     starred = star_key in (self.config.get("favourites") or [])
                     self._text(painter, bar_x + width, y + 36, "★" if starred else "☆",
@@ -1869,15 +1993,75 @@ class UsageMonitorWidget(QtWidgets.QWidget):
 
         painter.restore()
 
+    def _draw_fav_pair_card(self, painter: QPainter, y: float, entry: dict) -> float:
+        """Render a paired 5h/7d provider as one side-by-side card on FAVOURITES."""
+        left, right = float(self._left()), float(self._right())
+        summary: ProviderSummary = entry["summary"]
+        k5, k7 = entry["all_keys"]
+        has5 = k5 in entry["keys"]
+        has7 = k7 in entry["keys"]
+        both = has5 and has7
+        partial = has5 != has7
+
+        # Paired star at right, ↑/↓ reorder controls left of it.
+        self._text(
+            painter, right, y + 11, "★" if both else "☆",
+            qt_font(9, True), C_AMBER if (both or partial) else C_LABEL,
+            align_right=True,
+        )
+        self._zones.append((QRectF(right - 15, y, 17, 15), f"star_pair:{k5}|{k7}"))
+        content_right = right - 17
+        up_rect = QRectF(content_right - 26, y + 1, 12, 14)
+        dn_rect = QRectF(content_right - 13, y + 1, 12, 14)
+        self._text(painter, up_rect.left() + 2, y + 11, "↑", qt_font(8, True), C_LABEL)
+        self._text(painter, dn_rect.left() + 2, y + 11, "↓", qt_font(8, True), C_LABEL)
+        self._zones.append((up_rect, f"up:{entry['keys'][0]}"))
+        self._zones.append((dn_rect, f"down:{entry['keys'][0]}"))
+        self._text(
+            painter, left, y + 11, summary.provider_label, qt_font(8, True),
+            C_LABEL, max_width=max(20.0, content_right - 34 - left),
+        )
+
+        def countdown(resets_at: str | None, text: str) -> str:
+            return (format_reset_countdown(resets_at) or text).replace("resets in ", "↻ ")
+
+        bars: list[tuple[float | None, str, str]] = []
+        if has5:
+            bars.append((
+                summary.primary_percent,
+                summary.primary_name or "5-hour limit",
+                countdown(summary.resets_at, summary.reset_text),
+            ))
+        if has7:
+            bars.append((
+                summary.secondary_percent,
+                summary.secondary_name or "7-day limit",
+                countdown(summary.secondary_resets_at, summary.secondary_reset_text),
+            ))
+        col_w = (right - left - 6 * (len(bars) - 1)) / len(bars)
+        reading_color = C_AMBER if summary.status != "ok" else C_TEXT2
+        for index, (value, name, reset) in enumerate(bars):
+            bar_x = left + index * (col_w + 6)
+            pct_txt = f"{value:.0f}%" if value is not None else "no data"
+            reading = " ".join(part for part in (pct_txt, reset) if part)
+            self._text(
+                painter, bar_x + col_w, y + 25, reading, qt_font(7), reading_color,
+                align_right=True, max_width=col_w,
+            )
+            self._draw_bar(painter, bar_x, y + 30, col_w, value)
+            self._text(
+                painter, bar_x, y + 49, name, qt_font(8, True), C_VALUE,
+                max_width=col_w,
+            )
+        return y + PAIR_FAV_ROW_H
+
     def _draw_favourites_tab(self, painter: QPainter, y_top: float) -> None:
         left = float(self._left())
-        fav_keys = list(self.config.get("favourites") or [])
-        by_key = {r.star_key: r for r in self._rows}
-        starred_rows = [by_key[k] for k in fav_keys if k in by_key]
+        entries = self._favourite_entries()
 
         if self._draw_empty_state(painter, y_top):
             return
-        if not starred_rows:
+        if not entries:
             self._text(
                 painter,
                 left,
@@ -1921,12 +2105,17 @@ class UsageMonitorWidget(QtWidgets.QWidget):
                 C_LABEL,
             )
         cur_y += SECTION_H + 2
-        for row in starred_rows:
-            if cur_y + MODEL_ROW_H >= y_top and cur_y <= bottom_limit:
-                tag_row = UsageRow.from_dict(row.to_dict())
-                tag_row.model_label = f"{row.provider_label[:6]} · {row.model_label}"
-                self._draw_model_row(painter, cur_y, tag_row, show_reorder=True)
-            cur_y += MODEL_ROW_H
+        for entry in entries:
+            row_h = PAIR_FAV_ROW_H if entry["type"] == "pair" else MODEL_ROW_H
+            if cur_y + row_h >= y_top and cur_y <= bottom_limit:
+                if entry["type"] == "pair":
+                    self._draw_fav_pair_card(painter, cur_y, entry)
+                else:
+                    row = entry["row"]
+                    tag_row = UsageRow.from_dict(row.to_dict())
+                    tag_row.model_label = f"{row.provider_label[:6]} · {row.model_label}"
+                    self._draw_model_row(painter, cur_y, tag_row, show_reorder=True)
+            cur_y += row_h
 
         painter.restore()
 
