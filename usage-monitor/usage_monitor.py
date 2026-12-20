@@ -1273,20 +1273,23 @@ class UsageMonitorWidget(QtWidgets.QWidget):
             self._cancel_interaction(release_lease=False)
         self.config["locked"] = locked
         save_config(self.config)
-        if IS_WINDOWS:
+        self._in_lock_transition = True
+        try:
+            if IS_WINDOWS:
+                if locked:
+                    self.setWindowFlags(
+                        Qt.FramelessWindowHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus
+                    )
+                    self.show()
+                    self._region_size = None
+                    self.pin_to_desktop()
+                else:
+                    self.unpin_from_desktop()
             if locked:
-                self.setWindowFlags(
-                    Qt.FramelessWindowHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus
-                )
-                self.show()
-                self._region_size = None
-                self.pin_to_desktop()
-            else:
-                self.unpin_from_desktop()
-        if locked:
-            try:
                 self._sync_layout_geometry()
-            finally:
+        finally:
+            self._in_lock_transition = False
+            if locked:
                 self._release_edit_lease()
         self.update()
 
@@ -1547,7 +1550,9 @@ class UsageMonitorWidget(QtWidgets.QWidget):
                 self._release_edit_lease()
 
     def hideEvent(self, event: QtGui.QHideEvent) -> None:
-        self._cancel_interaction()
+        self._cancel_interaction(
+            release_lease=not getattr(self, "_in_lock_transition", False)
+        )
         super().hideEvent(event)
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:

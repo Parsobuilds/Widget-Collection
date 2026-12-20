@@ -886,9 +886,24 @@ class TestUnifiedMechanics(unittest.TestCase):
             w._edit_lease_active = False
             w._acquire_edit_lease()
             self.assertEqual(events, ["begin"])
-            with mock.patch.object(usage_monitor, "IS_WINDOWS", False):
+            with mock.patch.object(usage_monitor, "save_config", side_effect=lambda _c: events.append("save")), \
+                    mock.patch.object(usage_monitor, "IS_WINDOWS", False):
                 w.set_locked(True)
-            self.assertEqual(events, ["begin", "sync", "end"])
+            self.assertEqual(events, ["begin", "save", "sync", "end"])
+
+            # Visible Windows relock: setWindowFlags triggers synchronous hideEvent; lease must NOT release early.
+            events.clear()
+            w.show()
+            QtWidgets.QApplication.processEvents()
+            w._edit_lease_active = False
+            w._acquire_edit_lease()
+            self.assertEqual(events, ["begin"])
+            with mock.patch.object(usage_monitor, "save_config", side_effect=lambda _c: events.append("save")), \
+                    mock.patch.object(w, "pin_to_desktop", side_effect=lambda: events.append("pin")), \
+                    mock.patch.object(usage_monitor, "IS_WINDOWS", True):
+                w.set_locked(True)
+            self.assertEqual(events, ["begin", "save", "pin", "sync", "end"])
+            self.assertFalse(getattr(w, "_in_lock_transition", False))
 
 
 if __name__ == "__main__":
