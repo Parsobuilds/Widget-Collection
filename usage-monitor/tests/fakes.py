@@ -180,6 +180,7 @@ class TempProfile:
 
     def __enter__(self) -> "TempProfile":
         self._env.start()
+        os.environ.pop("CODEX_HOME", None)
         return self
 
     def __exit__(self, *exc: Any) -> None:

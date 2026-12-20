@@ -425,11 +425,17 @@ def slug(text: str) -> str:
 # ---------------------------------------------------------------------------
 # Rows
 # ---------------------------------------------------------------------------
+def provider_display_label(instance: "ProviderInstance") -> str:
+    """Keep a Codex account email for verification without displaying it."""
+    label = instance.label or instance.kind
+    return "CODEX" if instance.kind == "codex" and "@" in label else label.upper()
+
+
 def make_row(instance: "ProviderInstance", model_id: str, model_label: str, **values: Any) -> UsageRow:
     """Create a row stamped with the instance's id, label and kind."""
     return UsageRow(
         provider_id=instance.instance_id,
-        provider_label=(instance.label or instance.kind).upper(),
+        provider_label=provider_display_label(instance),
         model_id=model_id,
         model_label=model_label,
         provider_kind=instance.kind,

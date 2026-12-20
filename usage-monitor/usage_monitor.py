@@ -78,6 +78,7 @@ import provider_config
 import secrets_store
 from cache import UsageCache
 from providers._t3models import models_for as t3_models_for
+from providers.base import provider_display_label
 from models import (
     CreditRow,
     UsageRow,
@@ -917,7 +918,7 @@ class UsageMonitorWidget(QtWidgets.QWidget):
             return
         models = t3_models_for(inst)
         menu = QtWidgets.QMenu(self)
-        title = menu.addAction(f"{inst.label}: models available")
+        title = menu.addAction(f"{provider_display_label(inst)}: models available")
         title.setEnabled(False)
         menu.addSeparator()
         for slug, name in models:
@@ -1666,7 +1667,7 @@ class UsageMonitorWidget(QtWidgets.QWidget):
         # Right side of top line: explicit 5h + 7d (weekly) limits & reset time
         pct = row.percent_used
         if pct is not None and row.status != "no_data":
-            if show_reorder and row.provider_kind == "claude_code":
+            if show_reorder and row.provider_kind in ("claude_code", "codex"):
                 pct_str = f"5h {pct:.0f}%"
             elif row.provider_kind == "nanogpt_sub":
                 pct_str = f"{pct:g}%"
