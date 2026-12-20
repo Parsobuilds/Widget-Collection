@@ -227,6 +227,50 @@ class RegistryAndNegativeContractTests(unittest.TestCase):
         ids = {s.widget_id for s in load_registry(reg_path)}
         self.assertEqual(ids, {f"concurrent_{i}" for i in range(12)})
 
+    def test_concurrent_merge_save_and_background_preserve_disjoint_keys(self) -> None:
+        import threading
+        from widget_core.config import merge_save_json, save_background_config, read_background_config
+
+        cfg_path = self.tmp / "merge_target.json"
+        bg_path = self.tmp / "bg_target.json"
+        errors: list[Exception] = []
+
+        def worker(idx: int) -> None:
+            try:
+                merge_save_json(cfg_path, {f"k_{idx}": idx})
+                save_background_config({f"bg_{idx}": idx}, config_path=bg_path)
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(10)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        merged = load_json_config(cfg_path)
+        bg = read_background_config(config_path=bg_path)
+        for i in range(10):
+            self.assertEqual(merged.get(f"k_{i}"), i)
+            self.assertEqual(bg.get(f"bg_{i}"), i)
+
+    def test_sample_widget_autostart_script_runs_standalone(self) -> None:
+        import subprocess
+
+        script = REPO_ROOT / "widget_core" / "examples" / "sample_widget.py"
+        env = dict(os.environ)
+        env.pop("PYTHONPATH", None)
+        env["QT_QPA_PLATFORM"] = "offscreen"
+        proc = subprocess.run(
+            [sys.executable, str(script), "--selftest"],
+            cwd=str(self.tmp),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

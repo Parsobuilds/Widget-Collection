@@ -860,6 +860,36 @@ class TestUnifiedMechanics(unittest.TestCase):
             self._resize_drag(w, 358, 498, 20, 20)
         self.assertEqual(events, ["begin", "sync", "end"])
 
+    def test_cancelled_pinned_resize_stops_timer_and_set_locked_syncs_before_release(self) -> None:
+        events: list[str] = []
+        fake_lock = mock.Mock(
+            begin_local_edit=lambda _k: events.append("begin"),
+            sync_widget_geometry=lambda *_a: events.append("sync"),
+            end_local_edit=lambda _k: events.append("end"),
+        )
+        cfg = dict(STATE)
+        cfg.update({"locked": False, "x": 200, "y": 200, "w": 360, "h": 500})
+        with mock.patch.object(usage_monitor, "save_config"):
+            w = usage_monitor.UsageMonitorWidget(cfg, initial_rows=[], layout_lock=fake_lock)
+            self.addCleanup(w.close)
+            with mock.patch.object(w, "resize_physical") as resize_mock:
+                w.queue_resize(0, 0, 500, 500, "RB")
+                self.assertTrue(w._resize_timer.isActive())
+                self.assertIsNotNone(w._pending_resize)
+                w.cancel_interaction()
+                self.assertFalse(w._resize_timer.isActive())
+                self.assertIsNone(w._pending_resize)
+                w._apply_pending_resize()
+                resize_mock.assert_not_called()
+
+            events.clear()
+            w._edit_lease_active = False
+            w._acquire_edit_lease()
+            self.assertEqual(events, ["begin"])
+            with mock.patch.object(usage_monitor, "IS_WINDOWS", False):
+                w.set_locked(True)
+            self.assertEqual(events, ["begin", "sync", "end"])
+
 
 if __name__ == "__main__":
     unittest.main()

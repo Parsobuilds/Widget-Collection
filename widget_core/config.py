@@ -230,9 +230,11 @@ def save_json_config(
 
 def merge_save_json(path: str | Path, updates: dict[str, Any]) -> dict[str, Any]:
     """Merge ``updates`` into the existing JSON file atomically and return result."""
-    data = load_json_config(path)
-    data.update(updates)
-    save_json_config(path, data)
+    target = Path(path)
+    with interprocess_file_lock(target):
+        data = load_json_config(target)
+        data.update(updates)
+        save_json_config(target, data)
     return data
 
 
@@ -264,14 +266,15 @@ def save_background_config(
     """Merge ``updates`` into the shared background file (never edits legacy)."""
     explicit = config_path is not None
     target = Path(config_path) if explicit else shared_background_path()
-    current = read_background_config(
-        config_path=target,
-        legacy_path=legacy_path if explicit else legacy_background_path(),
-    )
-    data = dict(DEFAULT_BG_CONFIG)
-    data.update(current)
-    data.update(updates)
-    save_json_config(target, data)
+    with interprocess_file_lock(target):
+        current = read_background_config(
+            config_path=target,
+            legacy_path=legacy_path if explicit else legacy_background_path(),
+        )
+        data = dict(DEFAULT_BG_CONFIG)
+        data.update(current)
+        data.update(updates)
+        save_json_config(target, data)
     return data
 
 

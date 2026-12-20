@@ -268,6 +268,28 @@ class WeatherPatchContractTests(unittest.TestCase):
                 reg_spec.lock_key("WeatherSummary.exe"),
             )
 
+    def test_open_settings_syncs_running_key_and_native_dpi_rect(self) -> None:
+        fake_lock = mock.Mock()
+        fake_status = fake_lock.status.return_value
+        fake_status.available = False
+        fake_status.running = False
+        fake_status.locked = False
+        fake_status.saved_locked = False
+        fake_status.enforcing = False
+        fake_status.profile_exists = False
+        fake_status.summary_text.return_value = "Global layout lock: Unavailable (test)"
+        w, _ = self._make_widget(layout_lock=fake_lock, register=False, auto_refresh=False)
+        self.addCleanup(w.close)
+        w.setGeometry(400, 200, 320, 400)
+        with mock.patch.object(QtWidgets.QDialog, "exec", return_value=QtWidgets.QDialog.DialogCode.Accepted), \
+                mock.patch.object(w, "devicePixelRatio", return_value=1.5), \
+                mock.patch.object(w, "isVisible", return_value=False):
+            w.open_settings()
+        fake_lock.sync_widget_geometry.assert_called_once()
+        key, x, y, width, height = fake_lock.sync_widget_geometry.call_args.args
+        self.assertEqual(key, w._lock_key())
+        self.assertEqual((x, y, width, height), (600, 300, 480, 600))
+
 
 if __name__ == "__main__":
     unittest.main()

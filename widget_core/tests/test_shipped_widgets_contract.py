@@ -330,6 +330,10 @@ st = lock_mod._load()
 st["locked"] = True
 lock_mod._save(st)
 fresh_client = LayoutLockClient(controller_dir=stub_dir, data_dir=lock_dir)
+with mock.patch("widget_core.layout_lock._probe_daemon_mutex", return_value=False):
+    st_down = fresh_client.status()
+with mock.patch("widget_core.layout_lock._probe_daemon_mutex", return_value=True):
+    st_up = fresh_client.status()
 reloaded = lock_mod._load()
 widgets = reloaded["profiles"][topo]["widgets"]
 print("RESULT_JSON:" + json.dumps({
@@ -338,8 +342,9 @@ print("RESULT_JSON:" + json.dumps({
     "resize_errs": resize_errs,
     "unknown_errs": unknown_errs,
     "pop_count": pop_count,
-    "fresh_saved_locked": fresh_client.status().saved_locked,
-    "fresh_enforcing": fresh_client.status().enforcing,
+    "fresh_saved_locked": st_down.saved_locked,
+    "fresh_enforcing": st_down.enforcing,
+    "fresh_enforcing_when_running": st_up.enforcing,
     "sample_spot": widgets.get(key),
     "flipper_spot": widgets.get("pythonw.exe|flipper zero live"),
 }))
@@ -353,6 +358,7 @@ w.close()
         self.assertEqual(res["pop_count"], 2)
         self.assertTrue(res["fresh_saved_locked"])
         self.assertFalse(res["fresh_enforcing"])
+        self.assertTrue(res["fresh_enforcing_when_running"])
         self.assertEqual(res["sample_spot"], [200, 220, 340, 210])
         self.assertEqual(res["flipper_spot"], [20, 20, 600, 270])
 

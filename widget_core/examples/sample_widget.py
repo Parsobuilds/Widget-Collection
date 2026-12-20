@@ -5,6 +5,11 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+if not getattr(sys, "frozen", False):
+    _REPO_ROOT = str(Path(__file__).resolve().parents[2])
+    if _REPO_ROOT not in sys.path:
+        sys.path.insert(0, _REPO_ROOT)
+
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
@@ -263,3 +268,19 @@ class SampleNoteWidget(QtWidgets.QWidget):
     def hideEvent(self, event: QtGui.QHideEvent) -> None:
         self.interaction.cancel()
         super().hideEvent(event)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
+    if "--selftest" in args:
+        w = SampleNoteWidget(register=False)
+        w.close()
+        return 0
+    w = SampleNoteWidget(register=True)
+    w.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

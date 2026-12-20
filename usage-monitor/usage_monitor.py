@@ -1249,7 +1249,9 @@ class UsageMonitorWidget(QtWidgets.QWidget):
     def cancel_interaction(self) -> None:
         self._cancel_interaction()
 
-    def _cancel_interaction(self) -> None:
+    def _cancel_interaction(self, *, release_lease: bool = True) -> None:
+        self._resize_timer.stop()
+        self._pending_resize = None
         was_resizing = bool(self._resize_edges or self._resizing)
         self._resize_edges = ""
         self._resize_start_global = None
@@ -1262,12 +1264,13 @@ class UsageMonitorWidget(QtWidgets.QWidget):
             self.releaseMouse()
         if was_resizing:
             self.unsetCursor()
-        self._release_edit_lease()
+        if release_lease:
+            self._release_edit_lease()
 
     def set_locked(self, locked: bool) -> None:
         locked = bool(locked)
         if locked:
-            self._cancel_interaction()
+            self._cancel_interaction(release_lease=False)
         self.config["locked"] = locked
         save_config(self.config)
         if IS_WINDOWS:
@@ -1281,7 +1284,10 @@ class UsageMonitorWidget(QtWidgets.QWidget):
             else:
                 self.unpin_from_desktop()
         if locked:
-            self._sync_layout_geometry()
+            try:
+                self._sync_layout_geometry()
+            finally:
+                self._release_edit_lease()
         self.update()
 
     def logical_edges_at(self, x: float, y: float) -> str:

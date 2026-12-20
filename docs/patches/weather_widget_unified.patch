@@ -1,8 +1,8 @@
 diff --git a/weather_widget/weather_widget.py b/weather_widget/weather_widget.py
-index 7b05f97..0e9deab 100644
+index 7b05f97..bd38a78 100644
 --- a/weather_widget/weather_widget.py
 +++ b/weather_widget/weather_widget.py
-@@ -1,56 +1,385 @@
+@@ -1,56 +1,384 @@
 -import sys
 +from __future__ import annotations
 +
@@ -347,9 +347,8 @@ index 7b05f97..0e9deab 100644
 +            if op is not None:
 +                self.config["opacity"] = op
 +            self.save_config()
-+            self.layout_lock.sync_widget_geometry(
-+                self.spec.lock_key(), self.x(), self.y(), self.width(), self.height()
-+            )
++            nx, ny, nw, nh = native_window_rect(self)
++            self.layout_lock.sync_widget_geometry(self._lock_key(), nx, ny, nw, nh)
 +            self.update()
 +
 +    def update_weather(self) -> None:
