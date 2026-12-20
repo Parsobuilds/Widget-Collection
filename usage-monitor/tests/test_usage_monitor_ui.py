@@ -891,18 +891,31 @@ class TestUnifiedMechanics(unittest.TestCase):
                 w.set_locked(True)
             self.assertEqual(events, ["begin", "save", "sync", "end"])
 
-            # Visible Windows relock: setWindowFlags triggers synchronous hideEvent; lease must NOT release early.
+            # Visible Windows relock: start from unlocked Move-mode flags so setWindowFlags
+            # genuinely triggers synchronous hideEvent; lease must NOT release early.
             events.clear()
+            w.setWindowFlags(
+                usage_monitor.Qt.FramelessWindowHint
+                | usage_monitor.Qt.Tool
+                | usage_monitor.Qt.WindowStaysOnTopHint
+            )
             w.show()
             QtWidgets.QApplication.processEvents()
+            orig_hide = w.hideEvent
+
+            def _tracked_hide(ev):
+                events.append("hide")
+                orig_hide(ev)
+
             w._edit_lease_active = False
             w._acquire_edit_lease()
             self.assertEqual(events, ["begin"])
-            with mock.patch.object(usage_monitor, "save_config", side_effect=lambda _c: events.append("save")), \
+            with mock.patch.object(w, "hideEvent", side_effect=_tracked_hide), \
+                    mock.patch.object(usage_monitor, "save_config", side_effect=lambda _c: events.append("save")), \
                     mock.patch.object(w, "pin_to_desktop", side_effect=lambda: events.append("pin")), \
                     mock.patch.object(usage_monitor, "IS_WINDOWS", True):
                 w.set_locked(True)
-            self.assertEqual(events, ["begin", "save", "pin", "sync", "end"])
+            self.assertEqual(events, ["begin", "save", "hide", "pin", "sync", "end"])
             self.assertFalse(getattr(w, "_in_lock_transition", False))
 
 
