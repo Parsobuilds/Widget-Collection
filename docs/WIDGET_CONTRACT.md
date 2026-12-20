@@ -46,8 +46,8 @@ Every shipped and future widget in `WidgetCollection` shares a single PySide6 me
 7. **Coordinate with the Global Desktop Layout Lock (`widget_core.layout_lock`)**
    - **Local `locked`** controls click-through and direct drag/resize on that single card.
    - **Global Layout Lock** (`desktop_layout_lock.py`) manages desktop icons, displays, and all registered widget positions across monitor topologies (desk, desk + headset, etc.).
-   - During unlocked drag/resize, acquire a temporary edit lease (`begin_local_edit(key)`) so the background lock daemon skips that widget without interrupting other widgets or icons. Release on completion (`end_local_edit(key)`) and call `sync_widget_geometry(key, x, y, w, h)`.
-   - When the controller or `profiles.json` is absent (for example in an isolated profile or on Linux), `LayoutLockClient.status()` honestly reports `available=False, locked=False` and disables global lock actions rather than claiming the layout is locked.
+   - During unlocked or pinned drag/resize, acquire a temporary edit lease (`begin_local_edit(key)`) so the background lock daemon skips that widget without interrupting other widgets or icons. On completion, synchronize native physical screen geometry (`sync_widget_geometry(key, *native_window_rect(widget))`) **first**, then release the lease (`end_local_edit(key)`).
+   - When the controller or `profiles.json` is absent (for example in an isolated profile or on Linux), `LayoutLockClient.status()` honestly reports `available=False, locked=False, enforcing=False` and disables global lock actions. When a profile exists with `locked=True` but the daemon is stopped, `enforcing` is `False` and the UI explicitly reports `"Not enforcing — daemon stopped (saved preference: Locked)"` while keeping `Unlock` available.
 
 8. **Wire packaging and tests**
    - Add any new widget entry points or helper modules to `installer/DesktopWidgets.spec` and `installer/linux/DesktopWidgets-linux.spec` (including `str(ROOT)` in `pathex` and `WIDGET_CORE_HIDDEN` in `hiddenimports`).

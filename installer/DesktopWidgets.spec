@@ -20,10 +20,10 @@ WIDGET_CORE_HIDDEN = [
 ]
 
 
-def widget(name, directory, script, hidden, datas, icon):
+def widget(name, directory, script, hidden, datas, icon, extra_pathex=()):
     source = ROOT / directory
     analysis = Analysis(
-        [str(source / script)], pathex=[str(source), str(ROOT)],
+        [str(source / script)], pathex=[str(source), str(ROOT), *extra_pathex],
         binaries=[], datas=datas, hiddenimports=hidden,
         hookspath=[], runtime_hooks=[], excludes=["tkinter", "unittest"],
         noarchive=False,
@@ -67,9 +67,15 @@ companion, companion_exe = widget(
     "CompanionServer", "mobile-companion", "sync_server.py",
     ["flask", "werkzeug", "jinja2", "markupsafe", "itsdangerous", "click",
      "blinker", "segno", "psutil", "pynvml", "todo_manager", "goals_manager",
-     "provider_config", "cache", "models", "usage_monitor"] + WIDGET_CORE_HIDDEN,
+     "provider_config", "secrets_store", "cache", "models", "usage_monitor",
+     "providers", "providers.base", "providers.registry", "providers._t3db",
+     "providers.claude_code", "providers.codex", "providers.antigravity",
+     "providers.nanogpt", "providers.nanogpt_sub", "providers.openrouter", "providers.deepseek",
+     "providers.google_ai_studio_t3", "providers.custom_json", "providers.manual_budget",
+     "keyring.backends.Windows", "win32cred", "win32timezone"] + WIDGET_CORE_HIDDEN,
     [(str(companion_source / "www"), "mobile_www")],
     BUILD / "monitor_icon.ico",
+    extra_pathex=(str(ROOT / "todo-widget" / "app"), str(ROOT / "usage-monitor")),
 )
 # Each EXE keeps its own PYZ. COLLECT deduplicates shared binary/data destinations.
 gui = COLLECT(
