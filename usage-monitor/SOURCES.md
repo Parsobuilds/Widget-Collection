@@ -13,7 +13,7 @@ you add is an *instance* with its own id, label and settings.
 - **Keys** you type are saved in Windows Credential Manager (service
   `DesktopWidgets.UsageMonitor`, one entry per instance id). They are never
   written to `config.json`, the cache, logs or error messages.
-- **Sign-in files** that Claude Code or T3 Code already keep on your
+- **Sign-in files** that Claude Code, Codex or T3 Code already keep on your
   computer are read when a reading is taken. The token inside is used in
   memory for that one request and never copied anywhere.
 - **Files the widget writes:** `%APPDATA%\DesktopWidgets\UsageMonitor\config.json`
@@ -41,6 +41,7 @@ you add is an *instance* with its own id, label and settings.
 |---|---|---|---|---|
 | `claude_code` | Claude Code | unofficial | Claude Code sign-in file + `GET https://api.anthropic.com/api/oauth/usage` | 10 min |
 | `antigravity` | Antigravity | unofficial | T3 Code's Antigravity token file + Google Cloud Code `fetchAvailableModels` | 5 min |
+| `codex` | Codex | unofficial | Codex CLI `auth.json` + `GET https://chatgpt.com/backend-api/wham/usage` | 5 min |
 | `nanogpt_sub` | NanoGPT Subscription | official | `GET https://nano-gpt.com/api/subscription/v1/usage` | 5 min |
 | `nanogpt` | NanoGPT | official | `POST https://nano-gpt.com/api/check-balance` | 5 min |
 | `openrouter` | OpenRouter | official | `GET https://openrouter.ai/api/v1/key` | 5 min |
@@ -138,6 +139,63 @@ you add is an *instance* with its own id, label and settings.
       "is_active": true
     }
   ]
+}
+```
+
+---
+
+## `codex`: ChatGPT plan limits for Codex
+
+- **Sign-in file:** `%CODEX_HOME%\auth.json` when `CODEX_HOME` is set, else
+  `%USERPROFILE%\.codex\auth.json`; keys `tokens.access_token` and
+  `tokens.account_id`. A file with only `OPENAI_API_KEY` has no ChatGPT plan
+  limits.
+- **Request:** `GET https://chatgpt.com/backend-api/wham/usage` with the Codex
+  sign-in token and account id. The token is used in memory for the request.
+- **Rows:** primary and secondary rate-limit windows (usually the 5-hour and
+  7-day limits), plus the code-review window when present.
+- If the provider label is an email address, the endpoint must return the same
+  account email before the widget shows its usage. A mismatch is reported as
+  an account error instead of showing another account's limits.
+- **Stability:** unofficial. Endpoint used by the Codex CLI; it may change.
+- **Docs:** https://github.com/openai/codex
+- **Sample reply:**
+
+<!-- sample:codex -->
+```json
+{
+  "user_id": "user-REDACTED",
+  "account_id": "account-REDACTED",
+  "email": "someone@example.com",
+  "plan_type": "plus",
+  "rate_limit": {
+    "allowed": true,
+    "limit_reached": false,
+    "primary_window": {
+      "used_percent": 42,
+      "limit_window_seconds": 18000,
+      "reset_after_seconds": 3600,
+      "reset_at": 1893474000
+    },
+    "secondary_window": {
+      "used_percent": 17,
+      "limit_window_seconds": 604800,
+      "reset_after_seconds": 86400,
+      "reset_at": 1893556800
+    }
+  },
+  "code_review_rate_limit": {
+    "allowed": true,
+    "limit_reached": false,
+    "primary_window": {
+      "used_percent": 3,
+      "limit_window_seconds": 604800,
+      "reset_after_seconds": 604800,
+      "reset_at": 1894075200
+    },
+    "secondary_window": null
+  },
+  "credits": {"has_credits": false, "unlimited": false, "balance": "0"}
 }
 ```
 
@@ -390,7 +448,11 @@ page. Same settings and rows as `manual_budget`.
 ## `nanogpt_sub`: NanoGPT subscription quotas
 
 Uses a subscription API key saved in the system key store and sent as `x-api-key`.
-Shows weekly input tokens and daily images. `percentUsed` is a fraction (multiply
-by 100); `resetAt` is epoch milliseconds (divide by 1000). These are quota rows,
-never credit cards. Labels are user selected; the installer contains no account
-credentials or personal usage data.
+Shows weekly input tokens and daily images from `/api/subscription/v1/usage`.
+`percentUsed` is a fraction (multiply by 100); `resetAt` is epoch milliseconds
+(divide by 1000). When the optional **Weekly key token cap** setting is set
+(e.g. `5M`), it also queries `/api/v1/usage?from=<Monday>&to=<today>` (scoped to
+the current key from Monday 00:00 UTC) and adds a "My key (weekly)" bar directly
+below the subscription's weekly input tokens. These are quota rows, never credit
+cards. Labels are user selected; the installer contains no account credentials or
+personal usage data.

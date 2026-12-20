@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 # Widget provider kind -> the T3 Code instance it normally matches.
 DEFAULT_T3_INSTANCE = {
     "claude_code": "claudeAgent",
+    "codex": "codex",
     "antigravity": "antigravity",
     "google_ai_studio_t3": "google_ai_studio",
     "nanogpt": "claudeAgent_nanogpt",
@@ -64,7 +65,7 @@ def find_t3_instance(instance: "ProviderInstance", t3_instances: dict[str, Any])
         if isinstance(value, dict) and str(value.get("displayName") or "").strip().lower() == label:
             return key
     # Built-in drivers can be in use without an entry in settings.json.
-    return default if default in {"claudeAgent", "antigravity"} else None
+    return default if default in {"claudeAgent", "antigravity", "codex"} else None
 
 
 def models_for(instance: "ProviderInstance", root: Path | None = None) -> list[tuple[str, str]]:
@@ -83,11 +84,20 @@ def models_for(instance: "ProviderInstance", root: Path | None = None) -> list[t
     driver = str(entry.get("driver") or key)
 
     models: dict[str, str] = {}
+    # Codex publishes its current account-specific picker in its own cache;
+    # T3's bundled manifest can lag behind it. Fall back to the manifest when
+    # the cache is unavailable, then apply T3's hidden/order preferences.
+    if driver == "codex":
+        cached = _read_json(home_dir() / ".codex" / "models_cache.json")
+        for model in cached.get("models") or []:
+            if isinstance(model, dict) and model.get("slug") and model.get("visibility") == "list":
+                models[str(model["slug"])] = str(model.get("display_name") or model["slug"])
     manifest = _read_json(root / "model-manifest.json").get("manifest") or {}
     driver_info = (manifest.get("providers") or {}).get(driver) or {}
-    for model in driver_info.get("models") or []:
-        if isinstance(model, dict) and model.get("slug") and model.get("status", "current") == "current":
-            models[str(model["slug"])] = str(model.get("name") or model["slug"])
+    if not models:
+        for model in driver_info.get("models") or []:
+            if isinstance(model, dict) and model.get("slug") and model.get("status", "current") == "current":
+                models[str(model["slug"])] = str(model.get("name") or model["slug"])
     config = entry.get("config") if isinstance(entry.get("config"), dict) else {}
     for model in config.get("customModels") or entry.get("customModels") or []:
         if isinstance(model, dict) and model.get("slug"):

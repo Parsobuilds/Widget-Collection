@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -23,6 +24,8 @@ MANIFEST = {"manifest": {"providers": {
     ]},
     "antigravity": {"models": [{"slug": "gpt-a", "name": "GPT A", "status": "current"},
                          {"slug": "gpt-b", "name": "GPT B", "status": "current"}]},
+    "codex": {"models": [{"slug": "gpt-6.1-terra", "name": "Terra", "status": "current"},
+                         {"slug": "old", "name": "Old", "status": "legacy"}]},
 }}}
 SETTINGS = {
     "providerInstances": {
@@ -43,6 +46,9 @@ class T3ModelsTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
+        self._home = mock.patch("providers._t3models.home_dir", return_value=self.root)
+        self._home.start()
+        self.addCleanup(self._home.stop)
         (self.root / "model-manifest.json").write_text(json.dumps(MANIFEST), encoding="utf-8")
         (self.root / "settings.json").write_text(json.dumps(SETTINGS), encoding="utf-8")
 
@@ -56,6 +62,24 @@ class T3ModelsTests(unittest.TestCase):
 
     def test_hidden_models_are_left_out(self) -> None:
         self.assertEqual(models_for(instance("antigravity"), self.root), [("gpt-b", "GPT B")])
+
+    def test_codex_mapping_does_not_depend_on_account_email(self) -> None:
+        self.assertEqual(models_for(instance("codex", "person@example.com"), self.root),
+                         [("gpt-6.1-terra", "Terra")])
+
+    def test_codex_cache_and_t3_hidden_preferences(self) -> None:
+        folder = self.root / ".codex"
+        folder.mkdir()
+        (folder / "models_cache.json").write_text(json.dumps({"models": [
+            {"slug": "new-model", "display_name": "New model", "visibility": "list"},
+            {"slug": "hidden-in-t3", "visibility": "list"},
+            {"slug": "hidden-by-codex", "visibility": "hide"},
+        ]}), encoding="utf-8")
+        settings = dict(SETTINGS)
+        settings["providerModelPreferences"] = {"codex": {"hiddenModels": ["hidden-in-t3"]}}
+        (self.root / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        self.assertEqual(models_for(instance("codex", "person@example.com"), self.root),
+                         [("new-model", "New model")])
 
     def test_custom_provider_found_by_name_with_order(self) -> None:
         models = models_for(instance("custom_json", "MiniMax"), self.root)

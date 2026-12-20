@@ -20,8 +20,9 @@ from typing import TYPE_CHECKING, Any
 import secrets_store
 from models import UsageRow, hidden_row_ids
 from providers.antigravity import AntigravityKind
-from providers.base import ProviderError, ProviderKind, TestResult, error_row
+from providers.base import ProviderError, ProviderKind, TestResult, error_row, provider_display_label
 from providers.claude_code import ClaudeCodeKind
+from providers.codex import CodexKind
 from providers.custom_json import CustomJsonKind
 from providers.deepseek import DeepSeekKind
 from providers.google_ai_studio_t3 import GoogleAIStudioT3Kind
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
 _KINDS: list[ProviderKind] = [
     ClaudeCodeKind(),
     AntigravityKind(),
+    CodexKind(),
     NanoGPTKind(),
     NanoGPTSubscriptionKind(),
     OpenRouterKind(),
@@ -76,7 +78,7 @@ def get_kind(kind: str) -> ProviderKind | None:
 
 def _restamp(rows: list[UsageRow], instance: "ProviderInstance") -> list[UsageRow]:
     """Make every row carry this instance's id, label and kind."""
-    label = (instance.label or instance.kind).upper()
+    label = provider_display_label(instance)
     for row in rows:
         row.provider_id = instance.instance_id
         row.provider_label = label
