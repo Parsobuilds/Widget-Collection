@@ -54,8 +54,8 @@ if IS_WINDOWS:
 log = logging.getLogger(__name__)
 
 # --- Colours (hex strings) ---
-ACCENT = "#22D3EE"      # cyan: the glow, active pills, focus rings
-EDGE = "#67E8F9"        # lighter cyan: the crisp border line
+ACCENT = "#E0662B"      # cyan: the glow, active pills, focus rings
+EDGE = "#F59A63"        # lighter cyan: the crisp border line
 TINT = "#0B0D12"        # near-black laid over the blurred wallpaper
 FLAT_FILL = "#101218"   # card colour when the wallpaper cannot be used
 C_VALUE = "#F4F7FB"     # brightest text: values and task text

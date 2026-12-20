@@ -98,7 +98,7 @@ else:
 # ---------------------------------------------------------------- palette & metrics
 C_CARD = "#101218"
 C_OVERLAY = "#0B0D12"
-C_ACCENT = "#22D3EE"
+C_ACCENT = "#E0662B"
 C_EMERALD = "#34D399"
 C_AMBER = "#F59E0B"
 C_RED = "#EF4444"
@@ -1464,7 +1464,7 @@ class UsageMonitorWidget(QtWidgets.QWidget):
             glow.setAlpha(alpha if not move_mode(self.config) else min(255, alpha * 2))
             painter.setPen(QPen(glow, stroke_w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             painter.drawPath(path)
-        edge = QColor("#67E8F9")
+        edge = QColor("#F59A63")
         edge.setAlpha(235)
         painter.setPen(QPen(edge, 1.3))
         painter.drawPath(path)
