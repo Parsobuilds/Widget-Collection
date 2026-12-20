@@ -248,6 +248,111 @@ class TestWidget(unittest.TestCase):
         w.move_favourite("inst0001:session", -1)
         self.assertEqual(w.config["favourites"], ["inst0001:session", "inst0002:primary"])
 
+    def test_paired_windows_star_grouping_reorder_and_7d_label(self) -> None:
+        rows = [
+            make_row("cccc1111", "CLAUDE", "session", percent_used=12.0,
+                     provider_kind="claude_code", reset_text="resets in 3h 10m"),
+            make_row("cccc1111", "CLAUDE", "weekly_all", percent_used=68.0,
+                     provider_kind="claude_code", reset_text="resets in 4d 2h"),
+            make_row("dddd2222", "CODEX", "primary", percent_used=4.0,
+                     provider_kind="codex", reset_text="resets in 4h"),
+            make_row("dddd2222", "CODEX", "secondary", percent_used=1.0,
+                     provider_kind="codex", reset_text="resets in 6d"),
+            make_row("cccc1111", "CLAUDE", "window:extra", percent_used=55.0,
+                     provider_kind="claude_code", reset_text="resets in 2d"),
+            make_row("eeee3333", "SINGLE", "session", percent_used=20.0,
+                     provider_kind="claude_code", reset_text="resets in 1h"),
+        ]
+        # ALL tab: paired providers emit 1 star_pair zone and 0 per-column star zones; extra/single keep star:.
+        w = self.widget(rows)
+        all_zones = self.zones(w)
+        self.assertIn("star_pair:cccc1111:session|cccc1111:weekly_all", all_zones)
+        self.assertIn("star_pair:dddd2222:primary|dddd2222:secondary", all_zones)
+        self.assertNotIn("star:cccc1111:session", all_zones)
+        self.assertNotIn("star:cccc1111:weekly_all", all_zones)
+        self.assertNotIn("star:dddd2222:primary", all_zones)
+        self.assertNotIn("star:dddd2222:secondary", all_zones)
+        self.assertIn("star:cccc1111:window:extra", all_zones)
+        self.assertIn("star:eeee3333:session", all_zones)
+
+        # 3-state toggle_star_pair: unstarred -> add pair; partial -> complete adjacent [5h, 7d]; both -> remove both.
+        a, b = "cccc1111:session", "cccc1111:weekly_all"
+        c, d = "dddd2222:primary", "dddd2222:secondary"
+        extra = "cccc1111:window:extra"
+        other = "eeee3333:session"
+        w.config["favourites"] = [extra]
+        w.toggle_star_pair(a, b)
+        self.assertEqual(w.config["favourites"], [extra, a, b])
+        w.toggle_star_pair(a, b)
+        self.assertEqual(w.config["favourites"], [extra])
+        w.config["favourites"] = [extra, b, other]
+        w.toggle_star_pair(a, b)
+        self.assertEqual(w.config["favourites"], [extra, a, b, other])
+        w.config["favourites"] = [extra, a, other]
+        w.toggle_star_pair(a, b)
+        self.assertEqual(w.config["favourites"], [extra, a, b, other])
+
+        # _favourite_entries: reversed [7d, 5h] anchor, hidden key ignored, window:* stays independent.
+        w.config["favourites"] = [b, "hidden:x", a, extra]
+        entries = w._favourite_entries()
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(entries[0]["type"], "pair")
+        self.assertEqual(entries[0]["keys"], [a, b])
+        self.assertEqual(entries[1]["type"], "row")
+        self.assertEqual(entries[1]["keys"], [extra])
+
+        # FAV tab renders paired card zones cleanly.
+        w.config["tab"] = "favourites"
+        w.grab()
+        fav_zones = self.zones(w)
+        self.assertIn(f"star_pair:{a}|{b}", fav_zones)
+        self.assertIn(f"up:{a}", fav_zones)
+        self.assertIn(f"down:{a}", fav_zones)
+
+        # move_favourite preserves hidden slot indices across pair<->single, pair<->pair, partial pair, split pair.
+        for initial, key, delta, expected in (
+            ([a, "h", b, extra], a, 1, [extra, "h", a, b]),
+            ([a, "h", b, c, d], a, 1, [c, "h", d, a, b]),
+            ([a, "h", extra], a, 1, [extra, "h", a]),
+            ([b, "h", a, extra], a, 1, [extra, "h", a, b]),
+            ([a, "h", b, extra], a, -1, [a, "h", b, extra]),
+        ):
+            with self.subTest(initial=initial, delta=delta):
+                w.config["favourites"] = list(initial)
+                w.move_favourite(key, delta)
+                self.assertEqual(w.config["favourites"], expected)
+
+        # Null percent on a starred window falls back to single row instead of pairing.
+        rows_null = [
+            make_row("cccc1111", "CLAUDE", "session", percent_used=None, provider_kind="claude_code"),
+            make_row("cccc1111", "CLAUDE", "weekly_all", percent_used=68.0, provider_kind="claude_code"),
+        ]
+        w2 = self.widget(rows_null)
+        w2.config["favourites"] = [a, b]
+        self.assertEqual([e["type"] for e in w2._favourite_entries()], ["row", "row"])
+
+        # CLAUDE and CODEX 7-day rows never receive "5h " prefix when show_reorder=True.
+        captured: list[str] = []
+        orig_text = w._text
+        def spy_text(painter, x, baseline, text, *args, **kwargs):
+            captured.append(text)
+            return orig_text(painter, x, baseline, text, *args, **kwargs)
+        with mock.patch.object(w, "_text", side_effect=spy_text):
+            w2.config["tab"] = "favourites"
+            w2._text = spy_text
+            w2.grab()
+        self.assertFalse(any("5h 68%" in t for t in captured), f"Unexpected 5h prefix in {captured}")
+        captured.clear()
+        w3 = self.widget(rows)
+        w3.config["favourites"] = [a, b, d]
+        w3._text = spy_text
+        from PySide6 import QtGui
+        img = QtGui.QImage(320, 443, QtGui.QImage.Format_ARGB32)
+        p = QtGui.QPainter(img)
+        w3._draw_model_row(p, 0.0, rows[3], show_reorder=True)
+        p.end()
+        self.assertFalse(any("5h " in t for t in captured), f"Unexpected 5h prefix on CODEX 7d: {captured}")
+
 
 class TestLinuxDragAndCorners(unittest.TestCase):
     """Linux: drag from anywhere on the card (Wayland and X11); corners stay clear."""
