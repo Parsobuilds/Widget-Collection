@@ -339,13 +339,13 @@ class BehaviorLayoutSection(QtWidgets.QWidget):
     def refresh_global_status(self) -> None:
         st = self._layout_lock.status()
         self.global_status_label.setText(st.summary_text())
-        role = "ok" if (st.available and st.locked) else ("warn" if st.available else "muted")
+        role = "ok" if (st.available and st.enforcing) else ("warn" if st.available else "muted")
         self.global_status_label.setProperty("role", role)
         self.global_status_label.style().unpolish(self.global_status_label)
         self.global_status_label.style().polish(self.global_status_label)
         self.rearrange_btn.setEnabled(st.available)
         self.save_lock_btn.setEnabled(st.available)
-        self.unlock_btn.setEnabled(st.available and st.profile_exists and st.locked)
+        self.unlock_btn.setEnabled(st.available and st.profile_exists and bool(st.saved_locked or st.locked))
 
     def values(self) -> dict[str, bool]:
         """Collect current checkbox values."""

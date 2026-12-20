@@ -236,7 +236,7 @@ def build_widget_menu(spec: MenuSpec, parent: QtWidgets.QWidget | None = None) -
         act_rearrange.setToolTip("" if st.available else f"Unavailable: {st.reason}")
         act_g_status.setText(st.summary_text())
         act_g_lock.setEnabled(st.available)
-        act_g_unlock.setEnabled(st.available and st.profile_exists and st.locked)
+        act_g_unlock.setEnabled(st.available and st.profile_exists and bool(st.saved_locked or st.locked))
 
     syncers.append(_sync_global)
 
