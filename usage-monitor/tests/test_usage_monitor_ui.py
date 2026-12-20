@@ -420,5 +420,504 @@ class TestLinuxDragAndCorners(unittest.TestCase):
         self.assertLess(image.pixelColor(0, 0).alpha(), 40)
 
 
+class TestUnifiedMechanics(unittest.TestCase):
+    """Tests covering Usage Monitor integration with widget_core."""
+
+    def _mouse_event(self, kind, local_x: float, local_y: float, global_x: float, global_y: float):
+        from PySide6 import QtCore, QtGui
+
+        buttons = (
+            QtCore.Qt.LeftButton
+            if kind != QtCore.QEvent.MouseButtonRelease
+            else QtCore.Qt.NoButton
+        )
+        return QtGui.QMouseEvent(
+            kind,
+            QtCore.QPointF(local_x, local_y),
+            QtCore.QPointF(global_x, global_y),
+            QtCore.Qt.LeftButton,
+            buttons,
+            QtCore.Qt.NoModifier,
+        )
+
+    def _resize_drag(
+        self,
+        w: usage_monitor.UsageMonitorWidget,
+        local_x: float,
+        local_y: float,
+        dx: float,
+        dy: float,
+    ) -> None:
+        from PySide6 import QtCore
+
+        gx0, gy0 = 500.0 + local_x, 300.0 + local_y
+        w.mousePressEvent(
+            self._mouse_event(QtCore.QEvent.MouseButtonPress, local_x, local_y, gx0, gy0)
+        )
+        w.mouseMoveEvent(
+            self._mouse_event(
+                QtCore.QEvent.MouseMove, local_x + dx, local_y + dy, gx0 + dx, gy0 + dy
+            )
+        )
+        w.mouseReleaseEvent(
+            self._mouse_event(
+                QtCore.QEvent.MouseButtonRelease, local_x + dx, local_y + dy, gx0 + dx, gy0 + dy
+            )
+        )
+
+    def test_canonical_menu_contract_and_actions(self) -> None:
+        from widget_core.contract import extract_menu_labels, validate_menu_contract
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"DESKTOP_LAYOUT_LOCK_DIR": ""}), \
+                mock.patch.object(usage_monitor, "save_config") as save_cfg, \
+                mock.patch.object(usage_monitor, "BG_CONFIG_PATH", Path(tmp) / "widget_background.json"), \
+                mock.patch.object(usage_monitor, "LEGACY_BG_CONFIG_PATH", Path(tmp) / "legacy_bg.json"):
+            w = usage_monitor.UsageMonitorWidget(dict(STATE), initial_rows=[])
+            self.addCleanup(w.close)
+            worker = mock.Mock()
+            stopped: list[bool] = []
+            menu = usage_monitor.build_menu(w, worker, lambda: stopped.append(True))
+            self.addCleanup(menu.deleteLater)
+
+            self.assertEqual(validate_menu_contract(menu), [])
+            self.assertTrue(hasattr(menu, "_handles"))
+            handles = menu._handles
+            labels = extract_menu_labels(menu)
+            self.assertIn("Refresh usage now", labels)
+            self.assertIn("Drag on Desktop", labels)
+
+            # Absent controller reports honestly as unavailable.
+            self.assertFalse(handles.rearrange.isEnabled())
+            self.assertIn("Unavailable", handles.global_status.text())
+
+            # Drag on Desktop toggles and persists config.
+            drag_act = handles.custom["drag_on_desktop"]
+            self.assertTrue(drag_act.isCheckable())
+            self.assertTrue(drag_act.isChecked())
+            drag_act.trigger()
+            self.assertFalse(w.config["drag_on_desktop"])
+            save_cfg.assert_called()
+
+            # Opacity submenu preserves (60, 75, 90) ints.
+            op_actions = handles.opacity_menu.actions()
+            self.assertEqual([a.text() for a in op_actions], ["60%", "75%", "90%"])
+            op_actions[2].trigger()
+            self.assertIs(type(w.config["opacity"]), int)
+            self.assertEqual(w.config["opacity"], 90)
+
+            # Lock Position / Move Widget stay in sync.
+            with mock.patch.object(w, "unpin_from_desktop"), mock.patch.object(w, "pin_to_desktop"):
+                handles.move.trigger()
+                self.assertFalse(w.config["locked"])
+                self.assertTrue(handles.move.isChecked())
+                self.assertFalse(handles.lock.isChecked())
+                handles.lock.trigger()
+                self.assertTrue(w.config["locked"])
+                self.assertTrue(handles.lock.isChecked())
+                self.assertFalse(handles.move.isChecked())
+
+            # Blur preset writes shared background JSON and refreshes blur.
+            with mock.patch.object(w, "refresh_blur") as refresh_blur:
+                blur_act = next(a for a in handles.bg_menu.actions() if "12px" in a.text())
+                blur_act.trigger()
+                saved_bg = json.loads((Path(tmp) / "widget_background.json").read_text(encoding="utf-8"))
+                self.assertEqual(saved_bg["blur_radius"], 12.0)
+                refresh_blur.assert_called_with(force=True)
+
+    def test_unknown_keys_preserved_in_widget_state_and_provider_config(self) -> None:
+        from widget_core.contract import validate_unknown_key_survival
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_file = Path(tmp) / "widget_state.json"
+            cfg_file = Path(tmp) / "config.json"
+
+            # widget_state.json unknown keys survive load/save and contract helper.
+            initial_state = dict(STATE)
+            initial_state["future_widget_flag"] = {"enabled": True, "level": 3}
+            state_file.write_text(json.dumps(initial_state), encoding="utf-8-sig")
+            with mock.patch.object(usage_monitor, "STATE_PATH", state_file):
+                loaded_state = usage_monitor.load_config()
+                self.assertEqual(loaded_state["future_widget_flag"], {"enabled": True, "level": 3})
+                loaded_state["opacity"] = 90
+                usage_monitor.save_config(loaded_state)
+                reloaded_state = json.loads(state_file.read_text(encoding="utf-8"))
+                self.assertEqual(reloaded_state["future_widget_flag"], {"enabled": True, "level": 3})
+                self.assertEqual(reloaded_state["opacity"], 90)
+                self.assertEqual(
+                    validate_unknown_key_survival(
+                        state_file, lambda: usage_monitor.save_config(dict(STATE))
+                    ),
+                    [],
+                )
+
+            # provider_config config.json keeps unknown top-level & entry keys while stripping secrets.
+            raw_provider_cfg = {
+                "version": provider_config.CONFIG_VERSION,
+                "poll_minutes": 10,
+                "future_top_level": {"note": "keep-me"},
+                "providers": [
+                    {
+                        "instance_id": "abcd1234",
+                        "kind": "custom_json",
+                        "label": "Custom",
+                        "enabled": True,
+                        "future_entry_meta": {"color": "orange"},
+                        "settings": {
+                            "url": "https://example.com/u",
+                            "api_key": "sk-must-be-stripped",
+                            "token": "tok-must-be-stripped",
+                        },
+                    }
+                ],
+            }
+            cfg_file.write_text(json.dumps(raw_provider_cfg), encoding="utf-8")
+            loaded_pc = provider_config.load_config(cfg_file)
+            self.assertEqual(loaded_pc["future_top_level"], {"note": "keep-me"})
+            self.assertEqual(loaded_pc["providers"][0]["future_entry_meta"], {"color": "orange"})
+            self.assertNotIn("api_key", loaded_pc["providers"][0]["settings"])
+            self.assertNotIn("token", loaded_pc["providers"][0]["settings"])
+            self.assertEqual(loaded_pc["providers"][0]["settings"]["url"], "https://example.com/u")
+            provider_config.save_config(loaded_pc, cfg_file)
+            saved_text = cfg_file.read_text(encoding="utf-8")
+            self.assertNotIn("sk-must-be-stripped", saved_text)
+            self.assertNotIn("tok-must-be-stripped", saved_text)
+            saved_pc = json.loads(saved_text)
+            self.assertEqual(saved_pc["future_top_level"], {"note": "keep-me"})
+            self.assertEqual(saved_pc["providers"][0]["future_entry_meta"], {"color": "orange"})
+
+            # Future config version refusal still intact.
+            future_file = Path(tmp) / "future_config.json"
+            future_file.write_text(
+                json.dumps({"version": 99, "future_key": True, "providers": []}),
+                encoding="utf-8",
+            )
+            future_loaded = provider_config.load_config(future_file)
+            self.assertEqual(future_loaded["version"], 99)
+            self.assertEqual(future_loaded["providers"], [])
+            with self.assertRaises(ValueError):
+                provider_config.save_config(future_loaded, future_file)
+
+    def test_instance_key_isolation(self) -> None:
+        fake_sock = mock.Mock()
+        fake_sock.waitForConnected.return_value = False
+        fake_srv = mock.Mock()
+        fake_srv.listen.return_value = True
+        with mock.patch.object(usage_monitor, "IS_WINDOWS", True), \
+                mock.patch.dict(os.environ, {"DESKTOP_WIDGETS_INSTANCE_SUFFIX": "iso42"}), \
+                mock.patch.object(usage_monitor, "QLocalSocket", return_value=fake_sock), \
+                mock.patch.object(usage_monitor, "QLocalServer") as srv_cls:
+            srv_cls.return_value = fake_srv
+            result = usage_monitor.ensure_single_instance()
+        expected = "DesktopWidgets.UsageMonitor.iso42"
+        self.assertIs(result, fake_srv)
+        fake_sock.connectToServer.assert_called_once_with(expected)
+        srv_cls.removeServer.assert_called_once_with(expected)
+        fake_srv.listen.assert_called_once_with(expected)
+
+    def test_context_menu_locked_unlocked_and_pinned_hook(self) -> None:
+        import ctypes
+        from PySide6.QtCore import QPoint
+        from widget_core.contract import trigger_context_menu
+        from widget_core.mouse_hook import (
+            DesktopCardHook,
+            MSLLHOOKSTRUCT,
+            WM_RBUTTONDOWN,
+            WM_RBUTTONUP,
+        )
+
+        self.assertIs(usage_monitor.DesktopDragHook, DesktopCardHook)
+
+        with mock.patch.object(usage_monitor, "save_config"):
+            w = usage_monitor.UsageMonitorWidget(dict(STATE), initial_rows=[])
+            self.addCleanup(w.close)
+            w.context_menu = QtWidgets.QMenu()
+            self.addCleanup(w.context_menu.deleteLater)
+
+            with mock.patch("usage_monitor.popup_card_menu") as popup:
+                w.config["locked"] = True
+                trigger_context_menu(w, QPoint(120, 220))
+                w.config["locked"] = False
+                trigger_context_menu(w, QPoint(120, 220))
+                self.assertEqual(popup.call_count, 2)
+
+            # Simulate DesktopCardHook right-click while pinned & locked (drag disabled).
+            class _Rect:
+                left, top, right, bottom = 100, 100, 420, 553
+
+            class _FakeU32:
+                def __init__(self, card_hwnd: int) -> None:
+                    self.card_hwnd = card_hwnd
+
+                def WindowFromPoint(self, _pt) -> int:
+                    return self.card_hwnd
+
+                def GetAncestor(self, _hwnd: int, _flag: int) -> int:
+                    return 900
+
+                def CallNextHookEx(self, _h, _c, _w, _l) -> int:
+                    return 0
+
+            w.config["locked"] = True
+            w.config["drag_on_desktop"] = False
+            w._pinned = True
+            with mock.patch.object(usage_monitor, "IS_WINDOWS", True):
+                self.assertTrue(w.desktop_hook_allowed())
+                self.assertFalse(w.desktop_drag_allowed())
+                opened: list[QPoint] = []
+                hook = DesktopCardHook(
+                    w,
+                    on_context_menu=lambda pt: opened.append(pt),
+                    on_wheel=w.scroll_by,
+                    user32_override=_FakeU32(int(w.winId())),
+                )
+                hook._card_rect = lambda: _Rect()
+                down = MSLLHOOKSTRUCT(x=200, y=250, mouseData=0, flags=0, time=0, extra=0)
+                up = MSLLHOOKSTRUCT(x=200, y=250, mouseData=0, flags=0, time=0, extra=0)
+                self.assertEqual(hook._proc(0, WM_RBUTTONDOWN, ctypes.addressof(down)), 1)
+                self.assertEqual(hook._proc(0, WM_RBUTTONUP, ctypes.addressof(up)), 1)
+                QtWidgets.QApplication.processEvents()
+                self.assertEqual(len(opened), 1)
+
+    def test_eight_direction_resize_and_clamping_unlocked_and_linux(self) -> None:
+        from PySide6 import QtCore, QtGui
+        from widget_core.contract import validate_resize_bounds
+        from widget_core.geometry import cursor_for_edges
+
+        fake_lock = mock.Mock()
+        with mock.patch.object(usage_monitor, "save_config") as save_cfg, \
+                mock.patch.object(usage_monitor, "IS_WINDOWS", True):
+            cfg = dict(STATE)
+            cfg.update({"locked": False, "x": 200, "y": 200, "w": 360, "h": 500})
+            w = usage_monitor.UsageMonitorWidget(cfg, initial_rows=[], layout_lock=fake_lock)
+            self.addCleanup(w.close)
+            w.show()
+
+            self.assertEqual(
+                validate_resize_bounds(
+                    w,
+                    (usage_monitor.MIN_W, usage_monitor.MIN_H),
+                    (usage_monitor.MAX_W, usage_monitor.MAX_H),
+                    w.logical_edges_at,
+                ),
+                [],
+            )
+
+            # Hover cursor updates for corners and edges.
+            w.mouseMoveEvent(
+                QtGui.QMouseEvent(
+                    QtCore.QEvent.MouseMove,
+                    QtCore.QPointF(2, 2),
+                    QtCore.QPointF(202, 202),
+                    QtCore.Qt.NoButton,
+                    QtCore.Qt.NoButton,
+                    QtCore.Qt.NoModifier,
+                )
+            )
+            self.assertEqual(w.cursor().shape(), cursor_for_edges("LT"))
+
+            # Test all 8 edge/corner resize directions.
+            cases = [
+                ("L", (2, 250), (-30, 0), (170, 200, 390, 500)),
+                ("R", (358, 250), (40, 0), (200, 200, 400, 500)),
+                ("T", (180, 2), (0, -30), (200, 170, 360, 530)),
+                ("B", (180, 498), (0, 50), (200, 200, 360, 550)),
+                ("LT", (2, 2), (-20, -20), (180, 180, 380, 520)),
+                ("RT", (358, 2), (20, -20), (200, 180, 380, 520)),
+                ("LB", (2, 498), (-20, 20), (180, 200, 380, 520)),
+                ("RB", (358, 498), (20, 20), (200, 200, 380, 520)),
+            ]
+            for name, (lx, ly), (dx, dy), expected in cases:
+                with self.subTest(edge=name):
+                    w._pos = (200, 200)
+                    w._w, w._height = 360, 500
+                    w.setFixedSize(360, 500)
+                    w.move(200, 200)
+                    save_cfg.reset_mock()
+                    fake_lock.reset_mock()
+                    self._resize_drag(w, lx, ly, dx, dy)
+                    self.assertEqual((w._pos[0], w._pos[1], w._w, w._height), expected)
+                    self.assertEqual(
+                        (w.config["x"], w.config["y"], w.config["w"], w.config["h"]),
+                        expected,
+                    )
+                    save_cfg.assert_called()
+                    fake_lock.begin_local_edit.assert_called_once()
+                    fake_lock.end_local_edit.assert_called_once()
+                    fake_lock.sync_widget_geometry.assert_called_once()
+
+            # Clamp to MIN_W..MAX_W and MIN_H..MAX_H.
+            w._pos = (200, 200)
+            w._w, w._height = 360, 500
+            w.setFixedSize(360, 500)
+            w.move(200, 200)
+            self._resize_drag(w, 358, 498, -500, -500)
+            self.assertEqual((w._w, w._height), (usage_monitor.MIN_W, usage_monitor.MIN_H))
+            self._resize_drag(w, w._w - 2, w._height - 2, 1000, 1000)
+            self.assertEqual((w._w, w._height), (usage_monitor.MAX_W, usage_monitor.MAX_H))
+
+            # hideEvent cancels an active resize and releases the lease.
+            fake_lock.reset_mock()
+            w.mousePressEvent(
+                self._mouse_event(QtCore.QEvent.MouseButtonPress, 2, 2, 202, 202)
+            )
+            self.assertTrue(w._edit_lease_active)
+            w.hideEvent(QtGui.QHideEvent())
+            self.assertEqual(w._resize_edges, "")
+            self.assertFalse(w._edit_lease_active)
+            fake_lock.end_local_edit.assert_called_once()
+
+        # Linux allows 8-direction resize even when locked=True (if drag_on_desktop=True).
+        with mock.patch.object(usage_monitor, "save_config") as save_cfg, \
+                mock.patch.object(usage_monitor, "IS_WINDOWS", False):
+            cfg = dict(STATE)
+            cfg.update({"locked": True, "drag_on_desktop": True, "x": 100, "y": 100, "w": 360, "h": 500})
+            wl = usage_monitor.UsageMonitorWidget(cfg, initial_rows=[], layout_lock=mock.Mock())
+            self.addCleanup(wl.close)
+            self._resize_drag(wl, 358, 498, 40, 30)
+            self.assertEqual((wl._w, wl._height), (400, 530))
+            self._resize_drag(wl, 2, 2, -20, -10)
+            self.assertEqual((wl._pos[0], wl._pos[1], wl._w, wl._height), (80, 90, 420, 540))
+            save_cfg.assert_called()
+
+    def test_spec_and_banned_paths(self) -> None:
+        from widget_core.registry import usage_monitor_spec, validate_widget_spec
+
+        spec = usage_monitor_spec(usage_monitor.STATE_PATH)
+        validate_widget_spec(spec)
+        self.assertTrue(spec.pinned_restart)
+        self.assertEqual(spec.executable_name, "UsageMonitor.exe")
+
+        banned = ("C:\\Users\\", "D:\\", "C:\\AI_Work")
+        for filename in ("usage_monitor.py", "provider_config.py", "settings_window.py"):
+            src = (ROOT_DIR / filename).read_text(encoding="utf-8")
+            for token in banned:
+                self.assertNotIn(token, src, f"Found banned path {token!r} in {filename}")
+
+    def test_provider_config_strips_secrets_everywhere_and_protects_bom_future_version(self) -> None:
+        import tempfile
+        import provider_config
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "config.json"
+            raw = {
+                "version": 2,
+                "poll_minutes": 5,
+                "api_key": "top-secret-1",
+                "secret": "top-secret-2",
+                "token": "top-secret-3",
+                "password": "top-secret-4",
+                "access_token": "top-secret-5",
+                "unknown_safe": {"keep": True, "API_KEY": "nested-secret", "token": "nested-tok"},
+                "providers": [
+                    {
+                        "instance_id": "aaaa1111",
+                        "kind": "custom_json",
+                        "label": "Demo",
+                        "enabled": True,
+                        "token": "entry-top-secret",
+                        "extra_meta": {"ok": 1, "password": "entry-nested-secret"},
+                        "settings": {"url": "http://127.0.0.1:9/u", "access_token": "settings-secret"},
+                    }
+                ],
+            }
+            cfg_path.write_text(json.dumps(raw), encoding="utf-8-sig")
+            loaded = provider_config.load_config(cfg_path)
+            provider_config.save_config(loaded, cfg_path)
+            dumped = cfg_path.read_text(encoding="utf-8")
+            for leaked in (
+                "top-secret-",
+                "nested-secret",
+                "nested-tok",
+                "entry-top-secret",
+                "entry-nested-secret",
+                "settings-secret",
+            ):
+                self.assertNotIn(leaked, dumped)
+            reloaded = provider_config.load_config(cfg_path)
+            self.assertEqual(reloaded["unknown_safe"], {"keep": True})
+            self.assertEqual(reloaded["providers"][0]["extra_meta"], {"ok": 1})
+
+            # BOM-prefixed version-99 file MUST be refused on save (never downgraded/overwritten).
+            future = Path(td) / "future.json"
+            future.write_text(json.dumps({"version": 99, "future_field": "stay"}), encoding="utf-8-sig")
+            with self.assertRaises(ValueError):
+                provider_config.save_config(provider_config.default_config(), future)
+            self.assertIn('"version": 99', future.read_text(encoding="utf-8-sig"))
+
+    def test_resize_and_drag_sync_before_releasing_lease(self) -> None:
+        events: list[str] = []
+        fake_lock = mock.Mock(
+            begin_local_edit=lambda _k: events.append("begin"),
+            sync_widget_geometry=lambda *_a: events.append("sync"),
+            end_local_edit=lambda _k: events.append("end"),
+        )
+        cfg = dict(STATE)
+        cfg.update({"locked": False, "x": 200, "y": 200, "w": 360, "h": 500})
+        with mock.patch.object(usage_monitor, "save_config"):
+            w = usage_monitor.UsageMonitorWidget(cfg, initial_rows=[], layout_lock=fake_lock)
+            self.addCleanup(w.close)
+            self._resize_drag(w, 358, 498, 20, 20)
+        self.assertEqual(events, ["begin", "sync", "end"])
+
+    def test_cancelled_pinned_resize_stops_timer_and_set_locked_syncs_before_release(self) -> None:
+        events: list[str] = []
+        fake_lock = mock.Mock(
+            begin_local_edit=lambda _k: events.append("begin"),
+            sync_widget_geometry=lambda *_a: events.append("sync"),
+            end_local_edit=lambda _k: events.append("end"),
+        )
+        cfg = dict(STATE)
+        cfg.update({"locked": False, "x": 200, "y": 200, "w": 360, "h": 500})
+        with mock.patch.object(usage_monitor, "save_config"):
+            w = usage_monitor.UsageMonitorWidget(cfg, initial_rows=[], layout_lock=fake_lock)
+            self.addCleanup(w.close)
+            with mock.patch.object(w, "resize_physical") as resize_mock:
+                w.queue_resize(0, 0, 500, 500, "RB")
+                self.assertTrue(w._resize_timer.isActive())
+                self.assertIsNotNone(w._pending_resize)
+                w.cancel_interaction()
+                self.assertFalse(w._resize_timer.isActive())
+                self.assertIsNone(w._pending_resize)
+                w._apply_pending_resize()
+                resize_mock.assert_not_called()
+
+            events.clear()
+            w._edit_lease_active = False
+            w._acquire_edit_lease()
+            self.assertEqual(events, ["begin"])
+            with mock.patch.object(usage_monitor, "save_config", side_effect=lambda _c: events.append("save")), \
+                    mock.patch.object(usage_monitor, "IS_WINDOWS", False):
+                w.set_locked(True)
+            self.assertEqual(events, ["begin", "save", "sync", "end"])
+
+            # Visible Windows relock: start from unlocked Move-mode flags so setWindowFlags
+            # genuinely triggers synchronous hideEvent; lease must NOT release early.
+            events.clear()
+            w.setWindowFlags(
+                usage_monitor.Qt.FramelessWindowHint
+                | usage_monitor.Qt.Tool
+                | usage_monitor.Qt.WindowStaysOnTopHint
+            )
+            w.show()
+            QtWidgets.QApplication.processEvents()
+            orig_hide = w.hideEvent
+
+            def _tracked_hide(ev):
+                events.append("hide")
+                orig_hide(ev)
+
+            w._edit_lease_active = False
+            w._acquire_edit_lease()
+            self.assertEqual(events, ["begin"])
+            with mock.patch.object(w, "hideEvent", side_effect=_tracked_hide), \
+                    mock.patch.object(usage_monitor, "save_config", side_effect=lambda _c: events.append("save")), \
+                    mock.patch.object(w, "pin_to_desktop", side_effect=lambda: events.append("pin")), \
+                    mock.patch.object(usage_monitor, "IS_WINDOWS", True):
+                w.set_locked(True)
+            self.assertEqual(events, ["begin", "save", "hide", "pin", "sync", "end"])
+            self.assertFalse(getattr(w, "_in_lock_transition", False))
+
+
 if __name__ == "__main__":
     unittest.main()

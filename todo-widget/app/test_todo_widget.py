@@ -33,8 +33,12 @@ import glass_theme
 import paths
 import setup_startup
 import snap_widgets
+import todo_settings_dialog
 import todo_widget
 from todo_manager import TodoListManager, TodoItem
+import widget_core.contract
+import widget_core.layout_lock
+import widget_core.registry
 
 APP = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
@@ -622,6 +626,595 @@ class TodoWidgetResizeTests(unittest.TestCase):
         self.widget.mouseReleaseEvent(release)
         self.assertIsNone(self.widget._resizing_edges)
         self.assertIsNone(QtWidgets.QWidget.mouseGrabber())
+
+
+def _make_sample_goals_json() -> list[dict]:
+    return [
+        {
+            "id": "g1",
+            "title": "Goal One",
+            "status": "active",
+            "priority": 1,
+            "created": "2026-01-01",
+            "last_touched": "2026-12-20",
+            "steps": [{"text": "Step 1", "done": False, "stuck": False, "notes": []}],
+        }
+    ]
+
+
+class _WidgetTestBase(unittest.TestCase):
+    """Creates an isolated DesktopTodoWidget inside a temp directory."""
+
+    def setUp(self) -> None:
+        self.tmp_dir = tempfile.mkdtemp(prefix="todo_widget_unified_")
+        self.addCleanup(shutil.rmtree, self.tmp_dir, ignore_errors=True)
+        self.todo_path = os.path.join(self.tmp_dir, "To Do List.txt")
+        self.goals_path = os.path.join(self.tmp_dir, "Goals.json")
+        self.config_path = os.path.join(self.tmp_dir, "widget_config.json")
+        with open(self.todo_path, "w", encoding="utf-8") as handle:
+            handle.write("TO DO LIST\n==========\n\n[ ] 1. Test task\n")
+        with open(self.goals_path, "w", encoding="utf-8") as handle:
+            json.dump(_make_sample_goals_json(), handle)
+
+    def _make_widget(self) -> todo_widget.DesktopTodoWidget:
+        widget = todo_widget.DesktopTodoWidget(self.todo_path, self.goals_path, self.config_path)
+        self.addCleanup(widget.deleteLater)
+        widget.setGeometry(100, 100, 400, 500)
+        widget.show()
+        APP.processEvents()
+        return widget
+
+
+class TodoMenuAndContextTests(_WidgetTestBase):
+    """Canonical menu contract, action handles, and card-wide right-click routing."""
+
+    def test_canonical_menu_contract_windows_and_linux(self) -> None:
+        with mock.patch.dict(os.environ, {"DESKTOP_LAYOUT_LOCK_DIR": ""}):
+            widget = self._make_widget()
+            self.assertEqual(widget_core.contract.validate_menu_contract(widget.tray_menu), [])
+            self.assertIsNotNone(widget.menu_handles)
+            self.assertIs(widget.act_top, widget.menu_handles.custom["always_on_top"])
+            self.assertIs(widget.act_lock, widget.menu_handles.lock)
+            self.assertIs(widget.act_move, widget.menu_handles.move)
+            self.assertIs(widget.act_startup, widget.menu_handles.autostart)
+            self.assertFalse(widget.menu_handles.rearrange.isEnabled())
+            self.assertIn("Unavailable", widget.menu_handles.global_status.text())
+
+            with mock.patch.object(sys, "platform", "linux"):
+                linux_widget = self._make_widget()
+                self.assertEqual(
+                    widget_core.contract.validate_menu_contract(linux_widget.tray_menu), []
+                )
+                self.assertEqual(linux_widget.act_startup.text(), "Start when I sign in")
+
+    def test_menu_actions_stay_synced_with_widget_state(self) -> None:
+        widget = self._make_widget()
+        self.assertTrue(widget.act_top.isChecked())
+        widget.act_top.trigger()
+        self.assertFalse(widget.is_always_on_top)
+        self.assertFalse(widget.btn_pin.isActive())
+
+        widget.act_lock.trigger()
+        self.assertTrue(widget.is_locked)
+        self.assertTrue(widget.act_lock.isChecked())
+        self.assertFalse(widget.act_move.isChecked())
+
+        widget.act_move.trigger()
+        self.assertFalse(widget.is_locked)
+        self.assertFalse(widget.act_lock.isChecked())
+        self.assertTrue(widget.act_move.isChecked())
+
+    def test_right_click_opens_tray_menu_locked_and_unlocked_except_line_edits(self) -> None:
+        from PySide6.QtGui import QContextMenuEvent
+
+        widget = self._make_widget()
+        popup_calls: list[tuple] = []
+
+        with mock.patch(
+            "widget_core.menu.popup_card_menu",
+            side_effect=lambda menu, pos: popup_calls.append((menu, pos)),
+        ), mock.patch.object(QtWidgets.QMenu, "popup", return_value=None):
+            for locked in (False, True):
+                widget._toggle_locked(locked)
+                widget.show_tab("tasks", save=False)
+                APP.processEvents()
+                task_row = widget.task_container.rows()[0]
+                for name, target in (
+                    ("card_body", widget),
+                    ("footer_clear", widget.btn_clear),
+                    ("task_row", task_row),
+                ):
+                    popup_calls.clear()
+                    ev = QContextMenuEvent(
+                        QContextMenuEvent.Reason.Mouse,
+                        QPoint(5, 5),
+                        target.mapToGlobal(QPoint(5, 5)),
+                    )
+                    QtWidgets.QApplication.sendEvent(target, ev)
+                    self.assertTrue(ev.isAccepted(), f"{name} (locked={locked}) should accept")
+                    self.assertEqual(
+                        len(popup_calls),
+                        1,
+                        f"{name} (locked={locked}) should open tray_menu",
+                    )
+                    self.assertIs(popup_calls[0][0], widget.tray_menu)
+
+                popup_calls.clear()
+                edit_ev = QContextMenuEvent(
+                    QContextMenuEvent.Reason.Mouse,
+                    QPoint(5, 5),
+                    widget.input_edit.mapToGlobal(QPoint(5, 5)),
+                )
+                QtWidgets.QApplication.sendEvent(widget.input_edit, edit_ev)
+                self.assertEqual(popup_calls, [], f"input_edit (locked={locked}) keeps own menu")
+
+                widget.show_tab("goals", save=False)
+                APP.processEvents()
+                goal_card = widget.goals_panel.cards[0]
+                for name, target in (
+                    ("goals_panel", widget.goals_panel),
+                    ("goal_card", goal_card),
+                ):
+                    popup_calls.clear()
+                    ev = QContextMenuEvent(
+                        QContextMenuEvent.Reason.Mouse,
+                        QPoint(5, 5),
+                        target.mapToGlobal(QPoint(5, 5)),
+                    )
+                    QtWidgets.QApplication.sendEvent(target, ev)
+                    self.assertTrue(ev.isAccepted(), f"{name} (locked={locked}) should accept")
+                    self.assertEqual(
+                        len(popup_calls),
+                        1,
+                        f"{name} (locked={locked}) should open tray_menu",
+                    )
+                    self.assertIs(popup_calls[0][0], widget.tray_menu)
+
+                popup_calls.clear()
+                goal_edit_ev = QContextMenuEvent(
+                    QContextMenuEvent.Reason.Mouse,
+                    QPoint(5, 5),
+                    widget.goals_panel.input_edit.mapToGlobal(QPoint(5, 5)),
+                )
+                QtWidgets.QApplication.sendEvent(widget.goals_panel.input_edit, goal_edit_ev)
+                self.assertEqual(
+                    popup_calls, [], f"goals input_edit (locked={locked}) keeps own menu"
+                )
+
+
+class TodoSettingsDialogTests(_WidgetTestBase):
+    """TodoSettingsDialog tabs, changed-only tracking, file handlers, and open_settings."""
+
+    def test_dialog_tabs_changed_only_updates_and_unavailable_lock(self) -> None:
+        with mock.patch.dict(os.environ, {"DESKTOP_LAYOUT_LOCK_DIR": ""}):
+            dlg = todo_settings_dialog.TodoSettingsDialog(
+                current_tab="goals",
+                todo_path=self.todo_path,
+                goals_path=self.goals_path,
+                background={"image_path": "wall.png", "blur_radius": 6.0, "tint_opacity": 0.4},
+                current_tint=0.5,
+                locked=False,
+                autostart=False,
+                always_on_top=True,
+                layout_lock=widget_core.layout_lock.LayoutLockClient(),
+            )
+            self.addCleanup(dlg.deleteLater)
+            tab_titles = [dlg.tabs.tabText(i) for i in range(dlg.tabs.count())]
+            self.assertEqual(tab_titles, ["To-Do", "Appearance", "Layout & Startup"])
+            self.assertEqual(dlg.selected_tab(), "goals")
+            self.assertEqual(dlg.background_updates(), {})
+            self.assertIsNone(dlg.opacity_update())
+
+            dlg.appearance.blur_slider.setValue(18)
+            dlg.appearance.opacity_slider.setValue(80)
+            self.assertEqual(dlg.background_updates(), {"blur_radius": 18.0})
+            self.assertEqual(dlg.opacity_update(), 80)
+
+            dlg.tab_combo.setCurrentIndex(dlg.tab_combo.findData("tasks"))
+            self.assertEqual(dlg.selected_tab(), "tasks")
+
+            self.assertIn("Unavailable", dlg.behavior.global_status_label.text())
+            self.assertFalse(dlg.behavior.rearrange_btn.isEnabled())
+            self.assertFalse(dlg.behavior.save_lock_btn.isEnabled())
+            self.assertFalse(dlg.behavior.unlock_btn.isEnabled())
+
+    def test_dialog_open_buttons_use_platform_handler(self) -> None:
+        dlg = todo_settings_dialog.TodoSettingsDialog(
+            todo_path=self.todo_path,
+            goals_path=self.goals_path,
+        )
+        self.addCleanup(dlg.deleteLater)
+        with mock.patch.object(sys, "platform", "win32"), mock.patch.object(
+            os, "startfile", create=True
+        ) as mock_start:
+            dlg.open_tasks_btn.click()
+            dlg.open_goals_btn.click()
+            self.assertEqual(
+                [c.args[0] for c in mock_start.call_args_list],
+                [self.todo_path, self.goals_path],
+            )
+
+        with mock.patch.object(sys, "platform", "linux"), mock.patch(
+            "todo_settings_dialog.subprocess.Popen"
+        ) as mock_popen:
+            dlg.open_tasks_btn.click()
+            dlg.open_goals_btn.click()
+            self.assertEqual(
+                [c.args[0] for c in mock_popen.call_args_list],
+                [["xdg-open", self.todo_path], ["xdg-open", self.goals_path]],
+            )
+
+    def test_open_settings_applies_accepted_changes_and_guards_reentry(self) -> None:
+        bg_path = glass_theme.WIDGET_BG_CONFIG_PATH
+        if os.path.exists(bg_path):
+            with open(bg_path, "rb") as handle:
+                prev_bg = handle.read()
+        else:
+            prev_bg = None
+
+        def _restore_bg() -> None:
+            if prev_bg is None:
+                if os.path.exists(bg_path):
+                    os.remove(bg_path)
+            else:
+                with open(bg_path, "wb") as handle:
+                    handle.write(prev_bg)
+
+        self.addCleanup(_restore_bg)
+
+        widget = self._make_widget()
+        created: list[todo_settings_dialog.TodoSettingsDialog] = []
+
+        orig_build = widget._build_settings_dialog
+
+        def _fake_build() -> todo_settings_dialog.TodoSettingsDialog:
+            dlg = orig_build()
+            created.append(dlg)
+            self.addCleanup(dlg.deleteLater)
+
+            def _fake_exec() -> int:
+                # Re-entrant call while dialog is open must be ignored.
+                widget.open_settings()
+                dlg.tab_combo.setCurrentIndex(dlg.tab_combo.findData("goals"))
+                dlg.appearance.blur_slider.setValue(12)
+                dlg.appearance.opacity_slider.setValue(80)
+                dlg.behavior.always_on_top_check.setChecked(False)
+                dlg.behavior.lock_check.setChecked(True)
+                dlg.behavior.autostart_check.setChecked(True)
+                return QtWidgets.QDialog.DialogCode.Accepted
+
+            dlg.exec = _fake_exec  # type: ignore[method-assign]
+            return dlg
+
+        with mock.patch.object(
+            widget, "_build_settings_dialog", side_effect=_fake_build
+        ), mock.patch.object(
+            todo_widget, "set_startup_enabled", return_value=True
+        ) as mock_startup_set, mock.patch.object(
+            todo_widget, "is_startup_enabled", return_value=False
+        ), mock.patch.object(
+            widget.glass, "refresh", wraps=widget.glass.refresh
+        ) as mock_refresh, mock.patch.object(
+            widget.layout_lock, "sync_widget_geometry"
+        ):
+            widget.open_settings()
+            mock_startup_set.assert_called_once_with(True)
+            mock_refresh.assert_called_once()
+
+        self.assertEqual(len(created), 1)
+        self.assertFalse(widget._settings_open)
+        self.assertEqual(widget.current_tab, "goals")
+        self.assertAlmostEqual(widget.tint_opacity, 0.8)
+        self.assertFalse(widget.is_always_on_top)
+        self.assertTrue(widget.is_locked)
+        with open(bg_path, "r", encoding="utf-8") as handle:
+            saved_bg = json.load(handle)
+        self.assertEqual(saved_bg["blur_radius"], 12.0)
+        with open(self.config_path, "r", encoding="utf-8") as handle:
+            saved_cfg = json.load(handle)
+        self.assertEqual(saved_cfg["tab"], "goals")
+        self.assertAlmostEqual(saved_cfg["opacity"], 0.8)
+        self.assertFalse(saved_cfg["always_on_top"])
+        self.assertTrue(saved_cfg["locked"])
+
+
+class TodoPersistenceAndRegistryTests(_WidgetTestBase):
+    """Unknown config key survival and startup widget registration contract."""
+
+    def test_unknown_config_keys_survive_load_and_save_roundtrip(self) -> None:
+        seed = {
+            "x": 120,
+            "y": 140,
+            "w": 360,
+            "h": 460,
+            "future_nested": {"flag": True, "items": [1, 2, 3]},
+        }
+        with open(self.config_path, "w", encoding="utf-8") as handle:
+            json.dump(seed, handle)
+
+        widget = self._make_widget()
+        self.assertEqual(widget.config["future_nested"], {"flag": True, "items": [1, 2, 3]})
+        self.assertEqual(
+            widget_core.contract.validate_unknown_key_survival(
+                self.config_path, widget._save_config
+            ),
+            [],
+        )
+        with open(self.config_path, "r", encoding="utf-8") as handle:
+            saved = json.load(handle)
+        self.assertEqual(saved["future_nested"], {"flag": True, "items": [1, 2, 3]})
+        self.assertIn("_unknown_contract_key", saved)
+
+    def test_todo_spec_is_not_pinned_and_main_registers_only_when_not_selftest(self) -> None:
+        spec = widget_core.registry.todo_widget_spec(self.config_path)
+        self.assertFalse(spec.pinned_restart)
+        self.assertEqual(widget_core.contract.validate_widget_registration(spec), [])
+
+        fake_widget = mock.Mock()
+        with mock.patch.object(
+            sys,
+            "argv",
+            [
+                "todo_widget.py",
+                "--todo-file",
+                self.todo_path,
+                "--goals-file",
+                self.goals_path,
+                "--config",
+                self.config_path,
+                "--selftest",
+            ],
+        ), mock.patch.object(
+            todo_widget, "DesktopTodoWidget", return_value=fake_widget
+        ), mock.patch.object(
+            todo_widget, "run_selftest", return_value=0
+        ), mock.patch.object(
+            widget_core.registry, "register_widget"
+        ) as mock_reg:
+            with self.assertRaises(SystemExit) as ctx:
+                todo_widget.main()
+            self.assertEqual(ctx.exception.code, 0)
+            mock_reg.assert_not_called()
+
+        with mock.patch.object(
+            sys,
+            "argv",
+            [
+                "todo_widget.py",
+                "--todo-file",
+                self.todo_path,
+                "--goals-file",
+                self.goals_path,
+                "--config",
+                self.config_path,
+            ],
+        ), mock.patch.object(
+            todo_widget, "DesktopTodoWidget", return_value=fake_widget
+        ), mock.patch.object(
+            todo_widget, "acquire_linux_lock", return_value=True
+        ), mock.patch.object(
+            paths, "is_linux", return_value=True
+        ), mock.patch.object(
+            APP, "exec", return_value=0
+        ), mock.patch.object(
+            widget_core.registry, "register_widget"
+        ) as mock_reg:
+            with self.assertRaises(SystemExit) as ctx:
+                todo_widget.main()
+            self.assertEqual(ctx.exception.code, 0)
+            mock_reg.assert_called_once()
+            registered = mock_reg.call_args.args[0]
+            self.assertEqual(registered.widget_id, "todo_widget")
+            self.assertFalse(registered.pinned_restart)
+
+
+class TodoLayoutLockAndGeometryTests(_WidgetTestBase):
+    """Edit lease lifecycle, 8-edge resize probes, min/max clamping, and multi-screen placement."""
+
+    def _mouse_ev(self, ev_type, local_pt: QPoint, glob_pt: QPoint, btn, btns) -> QMouseEvent:
+        return QMouseEvent(ev_type, QPointF(local_pt), QPointF(glob_pt), btn, btns, Qt.KeyboardModifier.NoModifier)
+
+    def test_edit_lease_drag_resize_hide_relock_and_locked_noop(self) -> None:
+        widget = self._make_widget()
+        lock = widget.layout_lock
+        key = widget._lock_key()
+
+        with mock.patch.object(lock, "begin_local_edit") as mock_begin, mock.patch.object(
+            lock, "end_local_edit"
+        ) as mock_end, mock.patch.object(lock, "sync_widget_geometry") as mock_sync:
+            # 1. Unlocked drag acquires lease, releases & syncs on release.
+            start = QPoint(widget.width() // 2, 42)
+            end = QPoint(widget.width() // 2 + 25, 42 + 15)
+            widget.mousePressEvent(
+                self._mouse_ev(
+                    QtCore.QEvent.Type.MouseButtonPress,
+                    start,
+                    widget.mapToGlobal(start),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                )
+            )
+            mock_begin.assert_called_once_with(key)
+            widget.mouseMoveEvent(
+                self._mouse_ev(
+                    QtCore.QEvent.Type.MouseMove,
+                    end,
+                    widget.mapToGlobal(end),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                )
+            )
+            widget.mouseReleaseEvent(
+                self._mouse_ev(
+                    QtCore.QEvent.Type.MouseButtonRelease,
+                    end,
+                    widget.mapToGlobal(end),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.NoButton,
+                )
+            )
+            mock_end.assert_called_once_with(key)
+            mock_sync.assert_called_once_with(
+                key, widget.x(), widget.y(), widget.width(), widget.height()
+            )
+
+            # 2. Unlocked resize acquires lease, releases & syncs on release.
+            mock_begin.reset_mock()
+            mock_end.reset_mock()
+            mock_sync.reset_mock()
+            r_start = QPoint(widget.width() - 5, widget.height() // 2)
+            r_end = QPoint(widget.width() + 25, widget.height() // 2)
+            widget.mousePressEvent(
+                self._mouse_ev(
+                    QtCore.QEvent.Type.MouseButtonPress,
+                    r_start,
+                    widget.mapToGlobal(r_start),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                )
+            )
+            mock_begin.assert_called_once_with(key)
+            widget.mouseMoveEvent(
+                self._mouse_ev(
+                    QtCore.QEvent.Type.MouseMove,
+                    r_end,
+                    widget.mapToGlobal(r_end),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                )
+            )
+            widget.mouseReleaseEvent(
+                self._mouse_ev(
+                    QtCore.QEvent.Type.MouseButtonRelease,
+                    r_end,
+                    widget.mapToGlobal(r_end),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.NoButton,
+                )
+            )
+            mock_end.assert_called_once_with(key)
+            mock_sync.assert_called_once_with(
+                key, widget.x(), widget.y(), widget.width(), widget.height()
+            )
+
+            # 3. hideEvent during active drag releases lease WITHOUT syncing geometry.
+            mock_begin.reset_mock()
+            mock_end.reset_mock()
+            mock_sync.reset_mock()
+            widget.mousePressEvent(
+                self._mouse_ev(
+                    QtCore.QEvent.Type.MouseButtonPress,
+                    start,
+                    widget.mapToGlobal(start),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                )
+            )
+            mock_begin.assert_called_once_with(key)
+            widget.hide()
+            APP.processEvents()
+            mock_end.assert_called_once_with(key)
+            mock_sync.assert_not_called()
+
+            # 4. Re-locking syncs geometry (and releases lease if active).
+            mock_begin.reset_mock()
+            mock_end.reset_mock()
+            mock_sync.reset_mock()
+            widget.show()
+            APP.processEvents()
+            widget._toggle_locked(True)
+            mock_sync.assert_called_once_with(
+                key, widget.x(), widget.y(), widget.width(), widget.height()
+            )
+
+            # 5. Locked press does NOT acquire lease.
+            mock_begin.reset_mock()
+            widget.mousePressEvent(
+                self._mouse_ev(
+                    QtCore.QEvent.Type.MouseButtonPress,
+                    start,
+                    widget.mapToGlobal(start),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                )
+            )
+            mock_begin.assert_not_called()
+
+    def test_external_move_event_schedules_save_config(self) -> None:
+        widget = self._make_widget()
+        widget._save_timer.stop()
+        widget.move(140, 160)
+        APP.processEvents()
+        self.assertTrue(widget._save_timer.isActive())
+
+    def test_all_eight_edge_probes_corner_drags_and_min_max_clamping(self) -> None:
+        widget = self._make_widget()
+
+        def edges_fn(px: int, py: int) -> str:
+            return widget._edges_to_str(widget._hit_test(QPoint(px, py)))
+
+        self.assertEqual(
+            widget_core.contract.validate_resize_bounds(
+                widget,
+                (todo_widget.MIN_WIDTH, todo_widget.MIN_HEIGHT),
+                (todo_widget.MAX_WIDTH, todo_widget.MAX_HEIGHT),
+                edges_fn,
+            ),
+            [],
+        )
+
+        # Diagonal drags for LT, RT, LB, RB.
+        cases = [
+            ("LT", QPoint(2, 2), QPoint(-28, -18), (-30, -20, 30, 20)),
+            ("RT", QPoint(398, 2), QPoint(428, -18), (0, -20, 30, 20)),
+            ("LB", QPoint(2, 498), QPoint(-28, 528), (-30, 0, 30, 30)),
+            ("RB", QPoint(398, 498), QPoint(428, 528), (0, 0, 30, 30)),
+        ]
+        for label, start, end, (dx, dy, dw, dh) in cases:
+            with self.subTest(corner=label):
+                widget.setGeometry(100, 100, 400, 500)
+                APP.processEvents()
+                widget_core.contract.simulate_mouse_drag(widget, start, end)
+                APP.processEvents()
+                g = widget.geometry()
+                self.assertEqual((g.x(), g.y(), g.width(), g.height()), (100 + dx, 100 + dy, 400 + dw, 500 + dh))
+
+        # Clamp to MIN_WIDTH / MIN_HEIGHT.
+        widget.setGeometry(100, 100, 400, 500)
+        APP.processEvents()
+        widget_core.contract.simulate_mouse_drag(widget, QPoint(398, 498), QPoint(50, 50))
+        APP.processEvents()
+        self.assertEqual((widget.width(), widget.height()), (todo_widget.MIN_WIDTH, todo_widget.MIN_HEIGHT))
+
+        # Clamp to MAX_WIDTH / MAX_HEIGHT.
+        widget.setGeometry(100, 100, 400, 500)
+        APP.processEvents()
+        widget_core.contract.simulate_mouse_drag(widget, QPoint(398, 498), QPoint(1600, 1800))
+        APP.processEvents()
+        self.assertEqual((widget.width(), widget.height()), (todo_widget.MAX_WIDTH, todo_widget.MAX_HEIGHT))
+
+    def test_initial_position_preserves_negative_screen_and_falls_back_offscreen(self) -> None:
+        widget = self._make_widget()
+        primary = mock.Mock()
+        primary.availableGeometry.return_value = QtCore.QRect(0, 0, 1920, 1040)
+        secondary = mock.Mock()
+        secondary.availableGeometry.return_value = QtCore.QRect(-1080, -200, 1080, 1920)
+
+        with mock.patch.object(
+            todo_widget.QtGui.QGuiApplication, "primaryScreen", return_value=primary
+        ), mock.patch.object(
+            todo_widget.QtGui.QGuiApplication, "screens", return_value=[primary, secondary]
+        ):
+            widget.config["x"] = -600
+            widget.config["y"] = 120
+            self.assertEqual(widget._initial_position(320, 448), (-600, 120))
+
+            widget.config["x"] = -5000
+            widget.config["y"] = 5000
+            self.assertEqual(
+                widget._initial_position(320, 448),
+                (1920 - 320 - 16, 1040 - 448 - 16),
+            )
 
 
 if __name__ == "__main__":

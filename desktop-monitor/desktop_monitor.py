@@ -45,6 +45,25 @@ import time
 from collections import deque
 from pathlib import Path
 
+if not getattr(sys, "frozen", False):
+    REPO_ROOT = str(Path(__file__).resolve().parent.parent)
+    if REPO_ROOT not in sys.path:
+        sys.path.insert(0, REPO_ROOT)
+
+from widget_core.config import instance_key, save_json_config
+from widget_core.geometry import (
+    EdgeMargins,
+    cursor_for_edges,
+    hit_test_edges,
+    native_window_rect,
+    resize_rect_physical,
+)
+from widget_core.layout_lock import LayoutLockClient
+from widget_core.menu import MenuActionDef, MenuSpec, build_widget_menu, popup_card_menu
+from widget_core.mouse_hook import DesktopCardHook
+from widget_core.registry import desktop_monitor_spec, register_widget
+import widget_core.settings_shell
+
 # ---------------------------------------------------------------- optional imports
 try:
     from PySide6 import QtCore, QtGui, QtWidgets
@@ -375,7 +394,7 @@ def load_config() -> dict:
         if not isinstance(data, dict):
             return dict(DEFAULT_CONFIG)
         merged = dict(DEFAULT_CONFIG)
-        merged.update({k: v for k, v in data.items() if k in DEFAULT_CONFIG})
+        merged.update(data)
         return merged
     except Exception as exc:
         log_line(f"config load failed: {exc}")
@@ -457,11 +476,7 @@ def helper_cpu_temp():
 
 def save_config(config: dict) -> None:
     try:
-        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp = CONFIG_PATH.with_suffix(".tmp")
-        with tmp.open("w", encoding="utf-8") as handle:
-            json.dump(config, handle, indent=2)
-        os.replace(tmp, CONFIG_PATH)
+        save_json_config(CONFIG_PATH, config, preserve_disk_unknown=True)
     except Exception as exc:
         log_line(f"config save failed: {exc}")
 
@@ -1708,6 +1723,7 @@ PROTECTED_PROCS = {
 }
 MIN_W = 280           # resize limits (logical px); log table needs ~280
 MAX_W = 700
+MAX_H = 1400          # matches desktop_monitor_spec().max_size
 RESIZE_BAND = 12       # grab zone at each window edge (logical px)
 TAB_H = 22             # LIVE / LOG tab strip at the top
 LOG_ROW_H = 17
@@ -1807,6 +1823,16 @@ class MonitorWidget(QtWidgets.QWidget):
         super().__init__()
         self.setWindowTitle("Desktop Monitor")
         self.config = config
+        self.layout_lock = LayoutLockClient()
+        self.context_menu = None
+        self.menu_handles = None
+        self.setMouseTracking(True)
+        self._edit_active = False
+        self._resize_start = None
+        self._native_resize = False
+        self._native_resize_timer = QTimer(self)
+        self._native_resize_timer.setSingleShot(True)
+        self._native_resize_timer.timeout.connect(self._finish_native_resize)
         self._snapshot = {}
         self._cpu_history = []
         self._gpu_history = []
@@ -1966,38 +1992,17 @@ class MonitorWidget(QtWidgets.QWidget):
 
     def edges_at(self, x, y, width, height):
         """Resize edges ('L','R','T','B' letters) under a physical point in the card."""
-        band = RESIZE_BAND * (self.devicePixelRatio() or 1.0)
-        edges = ""
-        if x < band:
-            edges += "L"
-        elif x >= width - band:
-            edges += "R"
-        if y < band:
-            edges += "T"
-        elif y >= height - band:
-            edges += "B"
-        return edges
+        return hit_test_edges(x, y, width, height,
+                              EdgeMargins(RESIZE_BAND, RESIZE_BAND, RESIZE_BAND,
+                                          RESIZE_BAND, corner_grip=20),
+                              self.devicePixelRatio() or 1.0)
 
     def resize_physical(self, left, top, right, bottom, edges):
-        """Resize from a physical screen rectangle, keeping the opposite edges put."""
-        dpr = self.devicePixelRatio() or 1.0
-        min_w, max_w = MIN_W * dpr, MAX_W * dpr
-        min_h = self._min_h * dpr
-        if "L" in edges:
-            left = max(right - max_w, min(left, right - min_w))
-        elif "R" in edges:
-            right = min(left + max_w, max(right, left + min_w))
-        if "T" in edges:
-            top = min(top, bottom - min_h)
-        elif "B" in edges:
-            bottom = max(bottom, top + min_h)
-        w = self._clamp_w(round((right - left) / dpr))
-        extra = max(0, int(round((bottom - top) / dpr)) - self._min_h)
-        # Anchor the edge that is NOT being dragged, so it never wobbles by a
-        # pixel from rounding the position and the size separately.
-        x = int(round(right / dpr)) - w if "L" in edges else int(round(left / dpr))
-        y = (int(round(bottom / dpr)) - (self._min_h + extra) if "T" in edges
-             else int(round(top / dpr)))
+        """Resize physical bounds while retaining the opposite edge."""
+        x, y, w, height = resize_rect_physical(
+            left, top, right, bottom, edges, (MIN_W, self._min_h),
+            (MAX_W, max(self._min_h, MAX_H)), self.devicePixelRatio() or 1.0)
+        extra = max(0, height - self._min_h)
         if (w, extra, (x, y)) == (self._w, self._extra, self._pos):
             return
         self._w, self._extra, self._pos = w, extra, (x, y)
@@ -2013,6 +2018,7 @@ class MonitorWidget(QtWidgets.QWidget):
         self._pending_resize = (left, top, right, bottom, edges)
         if not self._resizing:
             self._resizing = True
+            self._begin_edit()
             self._resize_timer.start()
 
     def _apply_pending_resize(self):
@@ -2030,6 +2036,10 @@ class MonitorWidget(QtWidgets.QWidget):
         self.config["w"], self.config["extra_h"] = self._w, self._extra
         self.config["x"], self.config["y"] = self._pos
         save_config(self.config)
+        if self._edit_active:
+            self._finish_edit(sync=True)
+        else:
+            self._sync_layout_geometry()
         log_line("card resized to %dx%d at %s" % (self._w, self._height, (self._pos,)))
         self._blurred = None
         self.refresh_blur(force=True)
@@ -2742,30 +2752,115 @@ class MonitorWidget(QtWidgets.QWidget):
             self.place_pinned()
 
     # -- interaction ----------------------------------------------------------
+    def _lock_key(self):
+        spec = desktop_monitor_spec(CONFIG_PATH)
+        proc = Path(sys.executable).name if getattr(sys, "executable", "") else ""
+        if proc.lower() in {p.lower() for p in spec.process_names}:
+            return spec.lock_key(proc)
+        return spec.lock_key()
+
+    def _sync_layout_geometry(self):
+        try:
+            nx, ny, nw, nh = native_window_rect(self)
+            self.layout_lock.sync_widget_geometry(self._lock_key(), nx, ny, nw, nh)
+        except Exception:
+            pass
+
+    def _begin_edit(self):
+        if not self._edit_active:
+            self.layout_lock.begin_local_edit(self._lock_key())
+            self._edit_active = True
+
+    def _finish_edit(self, *, sync=True):
+        if self._edit_active:
+            key = self._lock_key()
+            try:
+                if sync:
+                    self._sync_layout_geometry()
+            finally:
+                self.layout_lock.end_local_edit(key)
+                self._edit_active = False
+
+    def cancel_interaction(self):
+        was_resizing = bool(self._resizing or self._resize_start is not None)
+        self._resize_timer.stop()
+        self._pending_resize = None
+        self._resizing = False
+        self._resize_start = None
+        self._grab = None
+        self._press = None
+        self._dragged = False
+        if self.mouseGrabber() == self:
+            self.releaseMouse()
+        if was_resizing:
+            self.unsetCursor()
+        self._finish_edit(sync=False)
+
     def mousePressEvent(self, event):
         if event.button() == Qt.RightButton:
             mount = self.disk_at(event.position().x(), event.position().y())
             if mount:
                 self.show_disk_menu(mount)
-            elif IS_LINUX:
-                self.show_card_menu()      # fallback for desktops without a tray
+            else:
+                self.show_card_menu(event.globalPosition().toPoint())
             return
-        if not (move_mode(self.config) or IS_LINUX):
-            return          # Windows locked: the desktop hook delivers clicks
-        if event.button() == Qt.LeftButton:
-            self._drag_delta = None
-            self._dragged = False
-            self._press = (event.globalPosition().x(), event.globalPosition().y(),
-                           event.position().x(), event.position().y())
-            self._grab = (event.globalPosition().x() - self._pos[0],
-                          event.globalPosition().y() - self._pos[1])
+        if event.button() != Qt.LeftButton or not (move_mode(self.config) or IS_LINUX):
+            return
+        self._dragged = False
+        self._press = (event.globalPosition().x(), event.globalPosition().y(),
+                       event.position().x(), event.position().y())
+        self._grab = (event.globalPosition().x() - self._pos[0],
+                      event.globalPosition().y() - self._pos[1])
+        self._resize_start = None
+        if move_mode(self.config):
+            dpr = self.devicePixelRatio() or 1.0
+            edges = self.edges_at(event.position().x() * dpr, event.position().y() * dpr,
+                                  self.width() * dpr, self.height() * dpr)
+            if edges:
+                self._resize_start = (edges, self._pos[0], self._pos[1], self._w, self._height,
+                                      event.globalPosition().x(), event.globalPosition().y())
+            self._begin_edit()
+            if edges and IS_LINUX and wayland_session():
+                qt_edges = Qt.Edges()
+                for key, edge in (("L", Qt.LeftEdge), ("R", Qt.RightEdge),
+                                  ("T", Qt.TopEdge), ("B", Qt.BottomEdge)):
+                    if key in edges:
+                        qt_edges |= edge
+                handle = self.windowHandle()
+                self.setMinimumSize(MIN_W, self._min_h)
+                self.setMaximumSize(MAX_W, max(self._min_h, MAX_H))
+                self._native_resize = True
+                if handle is not None and handle.startSystemResize(qt_edges):
+                    self._resize_start = None
+                    self._grab = None
+                    self._native_resize_timer.start(500)
+                else:
+                    self._native_resize = False
+                    self.setFixedSize(self._w, self._height)
 
     def mouseMoveEvent(self, event):
         if getattr(self, "_grab", None) is None:
+            if move_mode(self.config):
+                dpr = self.devicePixelRatio() or 1.0
+                edges = self.edges_at(event.position().x() * dpr, event.position().y() * dpr,
+                                      self.width() * dpr, self.height() * dpr)
+                cursor = cursor_for_edges(edges)
+                self.setCursor(cursor or Qt.ArrowCursor)
+            else:
+                self.unsetCursor()
+            return
+        if self._resize_start:
+            edges, x, y, w, h, gx, gy = self._resize_start
+            dx, dy = event.globalPosition().x() - gx, event.globalPosition().y() - gy
+            dpr = self.devicePixelRatio() or 1.0
+            self.resize_physical((x + (dx if "L" in edges else 0)) * dpr,
+                                 (y + (dy if "T" in edges else 0)) * dpr,
+                                 (x + w + (dx if "R" in edges else 0)) * dpr,
+                                 (y + h + (dy if "B" in edges else 0)) * dpr, edges)
+            self.move(*self._pos)
+            self._dragged = True
             return
         if IS_LINUX:
-            # Linux: drag from anywhere on the card, locked or not. A press that
-            # has not travelled more than 4 px is still a click on a button.
             if not self.config.get("drag_on_desktop", True) and not move_mode(self.config):
                 return
             press = self._press
@@ -2773,51 +2868,80 @@ class MonitorWidget(QtWidgets.QWidget):
                                       + abs(event.globalPosition().y() - press[1])) <= 4:
                 return
             if wayland_session():
-                # Wayland ignores QWidget.move(): ask the compositor to move the
-                # window. It sends no release event to us afterwards.
                 self._press = None
                 self._grab = None
                 handle = self.windowHandle()
                 if handle is not None:
                     handle.startSystemMove()
+                self._finish_edit()
                 return
             self._dragged = True
         elif not move_mode(self.config):
             return
         x = int(event.globalPosition().x() - self._grab[0])
         y = int(event.globalPosition().y() - self._grab[1])
-        if (x, y) == self._pos:
-            return
-        self._pos = (x, y)
-        self.move(x, y)
-        self.refresh_blur(force=True)
+        if (x, y) != self._pos:
+            self._pos = (x, y)
+            self.move(x, y)
+            self.refresh_blur(force=True)
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self._grab = None
-            press, self._press = self._press, None
-            if press is not None and (abs(event.globalPosition().x() - press[0])
-                                      + abs(event.globalPosition().y() - press[1])) <= 4:
-                zone = self.zone_at(press[2], press[3])
-                if zone:
-                    self.handle_zone(zone)
-            if IS_LINUX and not move_mode(self.config) and not self._dragged:
-                return          # locked: a click never moved the card, nothing to save
+        if event.button() != Qt.LeftButton:
+            return
+        resizing = self._resize_start is not None
+        self._resize_start = None
+        self._grab = None
+        press, self._press = self._press, None
+        if not resizing and press is not None and (abs(event.globalPosition().x() - press[0])
+                + abs(event.globalPosition().y() - press[1])) <= 4:
+            zone = self.zone_at(press[2], press[3])
+            if zone:
+                self.handle_zone(zone)
+        if resizing:
+            self.finish_resize()
+        elif not (IS_LINUX and not move_mode(self.config) and not self._dragged):
             self.config["x"], self.config["y"] = self._pos
             save_config(self.config)
+        self._finish_edit()
 
-    def show_card_menu(self):
-        """Right-click menu on the card (Linux): Settings and Quit, so the app stays
-        usable on a desktop with no system tray."""
-        menu = QtWidgets.QMenu()
-        settings_action = menu.addAction("Settings...")
-        menu.addSeparator()
-        quit_action = menu.addAction("Quit")
-        chosen = menu.exec(QtGui.QCursor.pos())
-        if chosen is settings_action:
-            QTimer.singleShot(0, self.open_settings)
-        elif chosen is quit_action:
-            QtWidgets.QApplication.instance().quit()
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if getattr(self, "_native_resize", False):
+            self._w = self._clamp_w(event.size().width())
+            self._extra = max(0, event.size().height() - self._min_h)
+            self._height = self._min_h + self._extra
+            self._pos = (self.x(), self.y())
+            self._native_resize_timer.start(500)
+
+    def _finish_native_resize(self):
+        if not self._native_resize:
+            return
+        self._native_resize = False
+        self.setFixedSize(self._w, self._height)
+        self.finish_resize()
+        self._finish_edit()
+
+    def hideEvent(self, event):
+        self._native_resize_timer.stop()
+        self._finish_native_resize()
+        self.cancel_interaction()
+        super().hideEvent(event)
+
+    def closeEvent(self, event):
+        self._native_resize_timer.stop()
+        self.cancel_interaction()
+        super().closeEvent(event)
+
+    def show_card_menu(self, global_pos=None):
+        popup_card_menu(self.context_menu, global_pos)
+
+    def contextMenuEvent(self, event):
+        mount = self.disk_at(event.pos().x(), event.pos().y())
+        if mount:
+            self.show_disk_menu(mount)
+        else:
+            self.show_card_menu(event.globalPos())
+        event.accept()
 
     # -- buttons on the card (tabs, record, open file) -------------------------
     def zone_at(self, x, y):
@@ -3034,6 +3158,7 @@ class MonitorWidget(QtWidgets.QWidget):
 
     def drag_to_physical(self, screen_x, screen_y):
         """Move the pinned card so its top-left is at this physical screen point."""
+        self._begin_edit()
         vx, vy = self.virtual_origin()
         dpr = self.devicePixelRatio()
         vw = user32.GetSystemMetrics(SM_CXVIRTUALSCREEN)
@@ -3049,6 +3174,10 @@ class MonitorWidget(QtWidgets.QWidget):
     def finish_drag(self):
         self.config["x"], self.config["y"] = self._pos
         save_config(self.config)
+        if self._edit_active:
+            self._finish_edit(sync=True)
+        else:
+            self._sync_layout_geometry()
         log_line("card dragged to %s" % (self._pos,))
         self._blurred = None
         self.refresh_blur(force=True)
@@ -3099,6 +3228,13 @@ class MonitorWidget(QtWidgets.QWidget):
                 read_bg_file())
             if dialog.exec() == QtWidgets.QDialog.Accepted:
                 self.apply_settings(dialog.config_updates(), dialog.background_updates())
+                behavior = dialog.behavior_updates()
+                if behavior["drag_on_desktop"] != bool(self.config.get("drag_on_desktop", True)):
+                    toggle_flag(self, "drag_on_desktop", behavior["drag_on_desktop"])
+                if behavior["autostart"] != bool(self.config.get("autostart")):
+                    set_autostart_flag(self, behavior["autostart"])
+                if behavior["locked"] != bool(self.config.get("locked", True)):
+                    set_move_mode(self, not behavior["locked"])
         except Exception as exc:
             log_line("settings window failed: %s" % exc)
         finally:
@@ -3126,214 +3262,7 @@ class MonitorWidget(QtWidgets.QWidget):
             self.update()
 
 
-class DesktopDragHook:
-    """Click-and-drag the pinned card from anywhere on it (Windows).
-
-    The pinned card sits under the desktop icon layer, so the icon list view
-    gets every click and the card never sees one. A low-level mouse hook
-    watches the left button instead: a press inside the card, where nothing
-    but the desktop is on top, starts a drag (the press is swallowed so the
-    desktop does not start a selection box); moves follow the cursor; the
-    release saves the new spot. Presses anywhere else pass through untouched.
-    """
-
-    WH_MOUSE_LL = 14
-    WM_MOUSEMOVE = 0x0200
-    WM_LBUTTONDOWN = 0x0201
-    WM_LBUTTONUP = 0x0202
-    WM_RBUTTONDOWN = 0x0204
-    WM_RBUTTONUP = 0x0205
-
-    class MSLLHOOKSTRUCT(ctypes.Structure):
-        _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long),
-                    ("mouseData", ctypes.c_uint32), ("flags", ctypes.c_uint32),
-                    ("time", ctypes.c_uint32), ("extra", ctypes.c_size_t)]
-
-    def __init__(self, widget):
-        self.widget = widget
-        self._hook = None
-        self._grab = None          # (dx, dy) physical offset of the cursor in the card
-        self._press = None         # physical press point
-        self._moved = False        # moved > 4 px since the press = a drag, not a click
-        self._zone = None          # button under the press (tabs, record, open file)
-        self._rs = None            # edge resize: (edges, original physical rect)
-        self._rdisk = None         # disk row under a right-button press
-        self._failed = False
-        self._u = ctypes.WinDLL("user32", use_last_error=True)
-        self._proc_type = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int,
-                                             ctypes.c_size_t, ctypes.c_ssize_t)
-        self._u.SetWindowsHookExW.argtypes = [ctypes.c_int, self._proc_type,
-                                              ctypes.c_void_p, ctypes.c_uint32]
-        self._u.SetWindowsHookExW.restype = ctypes.c_void_p
-        self._u.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int,
-                                           ctypes.c_size_t, ctypes.c_ssize_t]
-        self._u.CallNextHookEx.restype = ctypes.c_ssize_t
-        self._u.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
-        self._u.WindowFromPoint.argtypes = [ctypes.wintypes.POINT]
-        self._u.WindowFromPoint.restype = ctypes.c_void_p
-        self._u.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
-        self._u.GetAncestor.restype = ctypes.c_void_p
-        self._u.GetWindowRect.argtypes = [ctypes.c_void_p,
-                                          ctypes.POINTER(ctypes.wintypes.RECT)]
-        self._callback = self._proc_type(self._proc)   # keep a reference
-
-    def start(self):
-        """Arm the hook only while the pointer is over the visible card.
-
-        A system-wide mouse hook in Python would sit in front of every mouse
-        event (games included) and Windows silently drops hooks that answer
-        slowly. So a 10 Hz cursor check installs it on hover and removes it
-        when the pointer leaves; while a game or any window covers the card,
-        no hook exists at all.
-        """
-        if not IS_WINDOWS:
-            return
-        self._u.GetCursorPos.argtypes = [ctypes.POINTER(ctypes.wintypes.POINT)]
-        self._timer = QTimer()
-        self._timer.setInterval(100)
-        self._timer.timeout.connect(self._tick)
-        self._timer.start()
-        log_line("desktop drag enabled (hook armed on hover)")
-
-    def _tick(self):
-        if self._grab is not None or self._rs is not None:
-            return
-        point = ctypes.wintypes.POINT()
-        over = (self.widget.desktop_hook_allowed()
-                and self._u.GetCursorPos(ctypes.byref(point))
-                and self._hit(point.x, point.y))
-        if over and not self._hook:
-            self.install()
-        elif not over and self._hook:
-            self.uninstall()
-
-    def install(self):
-        if not IS_WINDOWS or self._hook:
-            return
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
-        kernel32.GetModuleHandleW.restype = ctypes.c_void_p   # 64-bit handle
-        module = kernel32.GetModuleHandleW(None)
-        self._hook = self._u.SetWindowsHookExW(self.WH_MOUSE_LL, self._callback,
-                                               module, 0)
-        if not self._hook and not self._failed:
-            self._failed = True
-            log_line("desktop drag hook failed (error %d)" % ctypes.get_last_error())
-
-    def uninstall(self):
-        if self._hook:
-            self._u.UnhookWindowsHookEx(self._hook)
-            self._hook = None
-
-    def stop(self):
-        if getattr(self, "_timer", None) is not None:
-            self._timer.stop()
-        self.uninstall()
-
-    def _card_rect(self):
-        rect = ctypes.wintypes.RECT()
-        if not self._u.GetWindowRect(int(self.widget.winId()), ctypes.byref(rect)):
-            return None
-        return rect
-
-    def _hit(self, x, y):
-        """True when (x, y) is on the card and only the desktop is above it."""
-        rect = self._card_rect()
-        if rect is None or not (rect.left <= x < rect.right and rect.top <= y < rect.bottom):
-            return False
-        card = int(self.widget.winId())
-        under = self._u.WindowFromPoint(ctypes.wintypes.POINT(x, y)) or 0
-        if under == card:
-            return True
-        desktop_root = self._u.GetAncestor(card, GA_ROOT) or 0
-        return bool(under) and (self._u.GetAncestor(under, GA_ROOT) or 0) == desktop_root
-
-    def _proc(self, code, wparam, lparam):
-        try:
-            if code == 0 and self.widget.desktop_hook_allowed():
-                info = self.MSLLHOOKSTRUCT.from_address(lparam)
-                if wparam == self.WM_LBUTTONDOWN and DEBUG_LOG:
-                    log_line("drag hook: left press at %d,%d hit=%s"
-                             % (info.x, info.y, self._hit(info.x, info.y)))
-                if wparam == self.WM_RBUTTONDOWN and self._hit(info.x, info.y):
-                    rect = self._card_rect()
-                    dpr = self.widget.devicePixelRatio() or 1.0
-                    mount = self.widget.disk_at((info.x - rect.left) / dpr,
-                                                (info.y - rect.top) / dpr)
-                    if mount:
-                        self._rdisk = mount
-                        return 1
-                if wparam == self.WM_RBUTTONUP and self._rdisk:
-                    mount, self._rdisk = self._rdisk, None
-                    QTimer.singleShot(0, lambda: self.widget.show_disk_menu(mount))
-                    return 1
-                if wparam == self.WM_LBUTTONDOWN and self._hit(info.x, info.y):
-                    rect = self._card_rect()
-                    dpr = self.widget.devicePixelRatio() or 1.0
-                    edges = (
-                        self.widget.edges_at(info.x - rect.left, info.y - rect.top,
-                                             rect.right - rect.left,
-                                             rect.bottom - rect.top)
-                        if self.widget.desktop_drag_allowed()
-                        else ""
-                    )
-                    if edges:
-                        self._rs = (edges, (rect.left, rect.top, rect.right, rect.bottom))
-                        self._press = (info.x, info.y)
-                        return 1
-                    zone = self.widget.zone_at((info.x - rect.left) / dpr,
-                                               (info.y - rect.top) / dpr)
-                    if zone or self.widget.desktop_drag_allowed():
-                        self._grab = (info.x - rect.left, info.y - rect.top)
-                        self._press = (info.x, info.y)
-                        self._moved = False
-                        self._zone = zone
-                        return 1
-                if self._rs is not None:
-                    if wparam == self.WM_MOUSEMOVE:
-                        edges, (left, top, right, bottom) = self._rs
-                        dx, dy = info.x - self._press[0], info.y - self._press[1]
-                        if "L" in edges:
-                            left += dx
-                        if "R" in edges:
-                            right += dx
-                        if "T" in edges:
-                            top += dy
-                        if "B" in edges:
-                            bottom += dy
-                        self.widget.queue_resize(left, top, right, bottom, edges)
-                    elif wparam == self.WM_LBUTTONUP:
-                        self._rs = None
-                        QTimer.singleShot(0, self.widget.end_resize)
-                        return 1
-                elif self._grab is not None:
-                    if wparam == self.WM_MOUSEMOVE:
-                        if not self._moved and (abs(info.x - self._press[0])
-                                                + abs(info.y - self._press[1])) > 4:
-                            self._moved = True
-                        if self._moved and self.widget.desktop_drag_allowed():
-                            self.widget.drag_to_physical(info.x - self._grab[0],
-                                                         info.y - self._grab[1])
-                    elif wparam == self.WM_LBUTTONUP:
-                        self._grab = None
-                        # Work happens outside the hook: hooks must return fast.
-                        if self._moved:
-                            if self.widget.desktop_drag_allowed():
-                                QTimer.singleShot(0, self.widget.finish_drag)
-                        elif self._zone:
-                            zone = self._zone
-                            QTimer.singleShot(0, lambda: self.widget.handle_zone(zone))
-                        return 1
-            elif self._grab is not None or self._rs is not None:
-                if self._rs is not None:
-                    QTimer.singleShot(0, self.widget.end_resize)
-                self._grab = None
-                self._rs = None
-        except Exception as exc:
-            if not self._failed:
-                self._failed = True
-                log_line("desktop drag hook error: %s" % exc)
-        return self._u.CallNextHookEx(None, code, wparam, lparam)
+DesktopDragHook = DesktopCardHook
 
 
 def make_tray_icon():
@@ -3481,129 +3410,74 @@ def run_service_command(config):
         log_line("could not run the service command: %s" % exc)
 
 
+def build_card_menu(widget):
+    spec = MenuSpec(
+        top_actions=[MenuActionDef("Open status feed", lambda: open_status_feed(widget.config),
+                                  is_visible=lambda: bool(str(widget.config.get("feed_path") or "").strip()))],
+        on_settings=lambda: widget.open_settings(),
+        is_locked=lambda: bool(widget.config.get("locked", True)),
+        set_locked=lambda locked: set_move_mode(widget, not bool(locked)),
+        placement_actions=[MenuActionDef("Drag with mouse", lambda on: toggle_flag(widget, "drag_on_desktop", on),
+                                         checkable=True, is_checked=lambda: bool(widget.config.get("drag_on_desktop", True)))],
+        opacity_presets=(20, 35, 50, 65, 80),
+        get_opacity_percent=lambda: round(float(widget.config.get("opacity", 0.5)) * 100),
+        set_opacity_percent=lambda percent: set_opacity(widget, percent),
+        on_set_blur=lambda radius: set_custom_bg_blur(widget, radius),
+        on_choose_bg=lambda: choose_custom_bg_image(widget),
+        on_reset_bg=lambda: reset_custom_bg_image(widget),
+        extra_actions=[
+            MenuActionDef("Record stats every 30 min", lambda on: widget.toggle_recording(on), checkable=True,
+                          is_checked=lambda: bool(widget.config.get("log_recording"))),
+            MenuActionDef("Open stats log", open_stats_log),
+            MenuActionDef("Show disk I/O", lambda on: toggle_flag(widget, "show_disk_io", on), checkable=True,
+                          is_checked=lambda: bool(widget.config.get("show_disk_io")))],
+        get_autostart=lambda: bool(widget.config.get("autostart")),
+        set_autostart=lambda on: set_autostart_flag(widget, bool(on)),
+        layout_lock=widget.layout_lock,
+        on_quit=lambda: QtWidgets.QApplication.instance().quit())
+    widget.menu_handles = build_widget_menu(spec, widget)
+    widget.context_menu = widget.menu_handles.menu
+    if widget.menu_handles.autostart is not None:
+        widget.menu_handles.autostart.setText("Start when I sign in" if IS_LINUX else "Start with Windows")
+    return widget.context_menu
+
+
 def build_tray(widget):
+    menu = build_card_menu(widget)
     if not QSystemTrayIcon.isSystemTrayAvailable():
-        log_line("no system tray available; controls are unavailable")
+        log_line("no system tray available; card menu remains available")
         return None
     icon = QSystemTrayIcon(make_tray_icon())
     icon.setToolTip("Desktop Monitor")
     widget.tray = icon
-    menu = QtWidgets.QMenu()
-
-    settings_action = menu.addAction("Settings...")
-    settings_action.triggered.connect(lambda: widget.open_settings())
-    feed_action = menu.addAction("Open status feed")
-    feed_action.triggered.connect(lambda: open_status_feed(widget.config))
-    feed_action.setVisible(bool(str(widget.config.get("feed_path") or "").strip()))
-    # Only offered while a feed file is set (re-checked every time the menu opens).
-    menu.aboutToShow.connect(lambda: feed_action.setVisible(
-        bool(str(widget.config.get("feed_path") or "").strip())))
-    menu.addSeparator()
-
-    move_action = menu.addAction("Move widget")
-    move_action.setCheckable(True)
-    lock_action = menu.addAction("Lock position")
-    lock_action.setCheckable(True)
-
-    def sync_lock_checks() -> None:
-        locked = bool(widget.config.get("locked", True))
-        move_action.setChecked(not locked)
-        lock_action.setChecked(locked)
-
-    sync_lock_checks()
-    menu.aboutToShow.connect(sync_lock_checks)
-    move_action.triggered.connect(lambda checked: set_move_mode(widget, bool(checked)))
-    lock_action.triggered.connect(lambda checked: set_move_mode(widget, not checked))
-    menu.addSeparator()
-
-    opacity_menu = menu.addMenu("Opacity")
-    for percent in (20, 35, 50, 65, 80):
-        action = opacity_menu.addAction("%d%%" % percent)
-        action.triggered.connect(lambda _a=None, p=percent: set_opacity(widget, p))
-
-    bg_menu = menu.addMenu("Background & Blur")
-    for label, radius in (
-        ("No Blur (0px - Crisp)", 0.0),
-        ("Light Blur (3px)", 3.0),
-        ("Soft Blur (6px)", 6.0),
-        ("Medium Blur (12px)", 12.0),
-        ("Heavy Frosted Glass (22px)", 22.0),
-    ):
-        act_blur = bg_menu.addAction(label)
-        act_blur.triggered.connect(lambda _a=None, r=radius: set_custom_bg_blur(widget, r))
-    bg_menu.addSeparator()
-    act_choose_bg = bg_menu.addAction("Choose Background Image...")
-    act_choose_bg.triggered.connect(lambda: choose_custom_bg_image(widget))
-    act_reset_bg = bg_menu.addAction("Reset to Desktop Wallpaper")
-    act_reset_bg.triggered.connect(lambda: reset_custom_bg_image(widget))
-    menu.addSeparator()
-
-    record_action = menu.addAction("Record stats every 30 min")
-    record_action.setCheckable(True)
-    record_action.setChecked(bool(widget.config.get("log_recording")))
-    record_action.toggled.connect(   # only act on a real change (aboutToShow syncs it)
-        lambda on: bool(on) != bool(widget.config.get("log_recording"))
-        and widget.toggle_recording(bool(on)))
-    menu.aboutToShow.connect(
-        lambda: record_action.setChecked(bool(widget.config.get("log_recording"))))
-    log_action = menu.addAction("Open stats log")
-    log_action.triggered.connect(open_stats_log)
-    menu.addSeparator()
-
-    drag_action = menu.addAction("Drag with mouse")
-    drag_action.setCheckable(True)
-    drag_action.setChecked(bool(widget.config.get("drag_on_desktop", True)))
-    drag_action.toggled.connect(lambda on: toggle_flag(widget, "drag_on_desktop", bool(on)))
-
-    io_action = menu.addAction("Show disk I/O")
-    io_action.setCheckable(True)
-    io_action.setChecked(bool(widget.config.get("show_disk_io")))
-    io_action.toggled.connect(lambda on: toggle_flag(widget, "show_disk_io", bool(on)))
-
-    rearrange_action = menu.addAction("Rearrange desktop (Ctrl+Alt+L)")
-    rearrange_action.triggered.connect(open_rearrange_desktop)
-
-    start_action = menu.addAction("Start when I sign in" if IS_LINUX
-                                  else "Start with Windows")
-    start_action.setCheckable(True)
-    start_action.setChecked(bool(widget.config.get("autostart")))
-    start_action.toggled.connect(lambda on: set_autostart_flag(widget, bool(on)))
-    menu.addSeparator()
-    quit_action = menu.addAction("Quit")
-    quit_action.triggered.connect(lambda: QtWidgets.QApplication.instance().quit())
-
     if hasattr(icon, "setMenu"):
         icon.setMenu(menu)
     else:
-        # PySide6 6.12 renamed the tray menu setter.
         icon.setContextMenu(menu)
     icon.show()
     return icon
 
 
-
-def open_rearrange_desktop() -> None:
-    """Start the Desktop Lock toggle: unlock, drag icons and widgets, lock again."""
-    import subprocess
-    shared = r"C:\AI_Work\_shared"
-    pythonw = r"C:\Program Files\Python313\pythonw.exe"
-    if os.path.isdir(shared) and os.path.exists(pythonw):
-        subprocess.Popen([pythonw, shared + r"\desktop_layout_lock.py", "toggle"],
-                         cwd=shared, creationflags=0x08000000)
+def open_rearrange_desktop():
+    return LayoutLockClient().open_rearrange()
 
 
 def set_move_mode(widget, enabled):
     """Move mode: the card is detached from the wallpaper and draggable."""
     widget.config["locked"] = not bool(enabled)
+    save_config(widget.config)
+    if not enabled:
+        if widget._edit_active:
+            widget._finish_edit(sync=True)
+        else:
+            widget._sync_layout_geometry()
     if IS_LINUX:
-        save_config(widget.config)
         widget.apply_linux_window_flags()
         widget.update()
         return
     if enabled:
         widget.unpin_from_desktop()
     else:
-        save_config(widget.config)
         widget.pin_to_desktop()
     widget.apply_extended_style(int(widget.winId()))
     widget.refresh_blur(force=True)
@@ -3750,7 +3624,7 @@ def acquire_singleton():
     """Return a lock/server object if this is the only instance, else None."""
     if IS_LINUX:
         return acquire_linux_lock()
-    name = SINGLE_INSTANCE_NAME
+    name = instance_key(SINGLE_INSTANCE_NAME)
     socket_client = QLocalSocket()
     socket_client.connectToServer(name)
     if socket_client.waitForConnected(500):
@@ -3848,6 +3722,17 @@ def run_selftest():
     return 0
 
 
+def build_desktop_hook(widget):
+    def custom_right_click(lx, ly, global_pt):
+        mount = widget.disk_at(lx, ly)
+        if mount:
+            widget.show_disk_menu(mount)
+            return True
+        return False
+    return DesktopDragHook(widget, custom_right_click=custom_right_click,
+                           on_context_menu=widget.show_card_menu, log_fn=log_line)
+
+
 def main():
     if "--selftest" in sys.argv:
         return run_selftest()
@@ -3856,6 +3741,10 @@ def main():
     if server is None:
         print("Desktop Monitor is already running")
         return 0
+    try:
+        register_widget(desktop_monitor_spec(CONFIG_PATH))
+    except OSError as exc:
+        log_line("widget registry update failed: %s" % exc)
     set_process_dpi_awareness()
     app = QtWidgets.QApplication(sys.argv)
     config = load_config()
@@ -3873,13 +3762,14 @@ def main():
     thread.start()
 
     widget.show()
-    widget.pin_to_desktop()
+    if IS_WINDOWS and not move_mode(config):
+        widget.pin_to_desktop()
     if "--settings" in sys.argv:
         # Desktops without a tray: open Settings straight away.
         QTimer.singleShot(400, widget.open_settings)
 
     tray = build_tray(widget)
-    drag_hook = DesktopDragHook(widget) if IS_WINDOWS else None
+    drag_hook = build_desktop_hook(widget) if IS_WINDOWS else None
     if drag_hook is not None:
         drag_hook.start()
 
