@@ -1,2 +1,4 @@
 # Shell scripts run on Linux: always LF line endings
 *.sh text eol=lf
+# Unified diff patches must keep LF endings so git apply matches target files
+*.patch text eol=lf
