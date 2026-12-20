@@ -13,7 +13,7 @@ from .registry import WidgetSpec, validate_widget_spec
 
 def extract_menu_labels(menu: QtWidgets.QMenu) -> list[str]:
     """Return visible non-separator action labels in order."""
-    return [a.text() for a in menu.actions() if not a.isSeparator() and a.text()]
+    return [a.text().replace("&&", "&") for a in menu.actions() if not a.isSeparator() and a.text()]
 
 
 def validate_menu_contract(menu: QtWidgets.QMenu) -> list[str]:

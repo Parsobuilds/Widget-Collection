@@ -251,7 +251,9 @@ class DesktopCardHook:
             return
         menu = getattr(self.widget, "context_menu", None)
         if menu is not None:
-            menu.popup(global_pt)
+            from .menu import popup_card_menu
+
+            popup_card_menu(menu, global_pt)
 
     def _call_next(self, code: int, wparam: int, lparam: int) -> int:
         if self._u is None:
