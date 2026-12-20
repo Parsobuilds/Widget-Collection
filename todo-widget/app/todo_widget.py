@@ -1347,22 +1347,23 @@ class DesktopTodoWidget(QtWidgets.QWidget):
             pass
 
     def _end_edit_lease(self, *, sync_geometry: bool = False) -> None:
-        """Release any active edit lease and optionally sync geometry to the controller."""
+        """Sync native geometry first, then release any active edit lease."""
         was_active = self._edit_lease_active
         self._edit_lease_active = False
         key = self._lock_key()
-        if was_active:
-            try:
-                self.layout_lock.end_local_edit(key)
-            except Exception:
-                pass
-        if sync_geometry:
-            try:
-                self.layout_lock.sync_widget_geometry(
-                    key, self.x(), self.y(), self.width(), self.height()
-                )
-            except Exception:
-                pass
+        try:
+            if sync_geometry:
+                try:
+                    nx, ny, nw, nh = widget_core.geometry.native_window_rect(self)
+                    self.layout_lock.sync_widget_geometry(key, nx, ny, nw, nh)
+                except Exception:
+                    pass
+        finally:
+            if was_active:
+                try:
+                    self.layout_lock.end_local_edit(key)
+                except Exception:
+                    pass
 
     @staticmethod
     def _edges_to_str(edges: tuple[bool, bool, bool, bool]) -> str:

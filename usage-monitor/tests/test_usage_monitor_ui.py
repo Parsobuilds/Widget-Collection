@@ -794,6 +794,72 @@ class TestUnifiedMechanics(unittest.TestCase):
             for token in banned:
                 self.assertNotIn(token, src, f"Found banned path {token!r} in {filename}")
 
+    def test_provider_config_strips_secrets_everywhere_and_protects_bom_future_version(self) -> None:
+        import tempfile
+        import provider_config
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "config.json"
+            raw = {
+                "version": 2,
+                "poll_minutes": 5,
+                "api_key": "top-secret-1",
+                "secret": "top-secret-2",
+                "token": "top-secret-3",
+                "password": "top-secret-4",
+                "access_token": "top-secret-5",
+                "unknown_safe": {"keep": True, "API_KEY": "nested-secret", "token": "nested-tok"},
+                "providers": [
+                    {
+                        "instance_id": "aaaa1111",
+                        "kind": "custom_json",
+                        "label": "Demo",
+                        "enabled": True,
+                        "token": "entry-top-secret",
+                        "extra_meta": {"ok": 1, "password": "entry-nested-secret"},
+                        "settings": {"url": "http://127.0.0.1:9/u", "access_token": "settings-secret"},
+                    }
+                ],
+            }
+            cfg_path.write_text(json.dumps(raw), encoding="utf-8-sig")
+            loaded = provider_config.load_config(cfg_path)
+            provider_config.save_config(loaded, cfg_path)
+            dumped = cfg_path.read_text(encoding="utf-8")
+            for leaked in (
+                "top-secret-",
+                "nested-secret",
+                "nested-tok",
+                "entry-top-secret",
+                "entry-nested-secret",
+                "settings-secret",
+            ):
+                self.assertNotIn(leaked, dumped)
+            reloaded = provider_config.load_config(cfg_path)
+            self.assertEqual(reloaded["unknown_safe"], {"keep": True})
+            self.assertEqual(reloaded["providers"][0]["extra_meta"], {"ok": 1})
+
+            # BOM-prefixed version-99 file MUST be refused on save (never downgraded/overwritten).
+            future = Path(td) / "future.json"
+            future.write_text(json.dumps({"version": 99, "future_field": "stay"}), encoding="utf-8-sig")
+            with self.assertRaises(ValueError):
+                provider_config.save_config(provider_config.default_config(), future)
+            self.assertIn('"version": 99', future.read_text(encoding="utf-8-sig"))
+
+    def test_resize_and_drag_sync_before_releasing_lease(self) -> None:
+        events: list[str] = []
+        fake_lock = mock.Mock(
+            begin_local_edit=lambda _k: events.append("begin"),
+            sync_widget_geometry=lambda *_a: events.append("sync"),
+            end_local_edit=lambda _k: events.append("end"),
+        )
+        cfg = dict(STATE)
+        cfg.update({"locked": False, "x": 200, "y": 200, "w": 360, "h": 500})
+        with mock.patch.object(usage_monitor, "save_config"):
+            w = usage_monitor.UsageMonitorWidget(cfg, initial_rows=[], layout_lock=fake_lock)
+            self.addCleanup(w.close)
+            self._resize_drag(w, 358, 498, 20, 20)
+        self.assertEqual(events, ["begin", "sync", "end"])
+
 
 if __name__ == "__main__":
     unittest.main()

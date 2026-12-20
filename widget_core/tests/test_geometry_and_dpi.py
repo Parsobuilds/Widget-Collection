@@ -26,6 +26,7 @@ from widget_core.geometry import (  # noqa: E402
     clamp_to_screens,
     cursor_for_edges,
     hit_test_edges,
+    logical_to_native_rect,
     resize_rect_logical,
     resize_rect_physical,
 )
@@ -108,6 +109,22 @@ class GeometryMathTests(unittest.TestCase):
             (2560 - 320 - 16, 1440 - 400 - 16),
         )
 
+    def test_logical_to_native_rect_at_150_percent_dpi(self) -> None:
+        # Regression: at 150% scale, logical (400,200,320,400) -> physical (600,300,480,600).
+        self.assertEqual(
+            logical_to_native_rect(400, 200, 320, 400, dpr=1.5),
+            (600, 300, 480, 600),
+        )
+        # Monitor-relative offset on a secondary display at native/logical origin (2560, 0).
+        self.assertEqual(
+            logical_to_native_rect(
+                2660, 100, 320, 400, dpr=1.5,
+                screen_origin_logical=(2560, 0),
+                screen_origin_native=(2560, 0),
+            ),
+            (2710, 150, 480, 600),
+        )
+
 
 class DummyCard(QtWidgets.QWidget):
     def __init__(self, lock_client=None) -> None:
@@ -166,6 +183,20 @@ class CardInteractionTests(unittest.TestCase):
         # Resize right edge expands width.
         simulate_mouse_drag(card, QPoint(316, 120), QPoint(356, 120))
         self.assertEqual(card.width(), 360)
+
+        # Verify commit (geometry sync) occurs strictly BEFORE releasing edit lease.
+        events: list[str] = []
+        ordered_lock = mock.Mock(
+            begin_local_edit=lambda _k: events.append("begin"),
+            end_local_edit=lambda _k: events.append("end"),
+        )
+        ordered_card = DummyCard(lock_client=ordered_lock)
+        self.addCleanup(ordered_card.deleteLater)
+        ordered_card.ctrl._on_committed = lambda *_r: events.append("sync")
+        ordered_card.show()
+        APP.processEvents()
+        simulate_mouse_drag(ordered_card, QPoint(160, 120), QPoint(210, 150))
+        self.assertEqual(events, ["begin", "sync", "end"])
 
         # Locked card refuses drag and resize.
         card.locked = True

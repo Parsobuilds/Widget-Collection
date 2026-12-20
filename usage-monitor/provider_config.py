@@ -120,12 +120,25 @@ def _read_version(raw: dict[str, Any]) -> int:
 def _file_version(path: Path) -> int:
     """Return the version of the config file on disk (the current one when unknown)."""
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except Exception:  # noqa: BLE001 - a missing or broken file has no version
         return CONFIG_VERSION
     if isinstance(raw, dict):
         return _read_version(raw)
     return CONFIG_VERSION
+
+
+def _strip_secret_keys(value: Any, secret_keys_lower: set[str]) -> Any:
+    """Recursively drop any dict key whose lowercase name is in ``secret_keys_lower``."""
+    if isinstance(value, dict):
+        return {
+            k: _strip_secret_keys(v, secret_keys_lower)
+            for k, v in value.items()
+            if str(k).lower() not in secret_keys_lower
+        }
+    if isinstance(value, list):
+        return [_strip_secret_keys(item, secret_keys_lower) for item in value]
+    return copy.deepcopy(value)
 
 
 def _normalise(raw: Any) -> dict[str, Any]:
@@ -147,9 +160,10 @@ def _normalise(raw: Any) -> dict[str, Any]:
         config["version"] = version
         return config
 
+    always_secret_lower = {k.lower() for k in _ALWAYS_SECRET_KEYS}
     for key, value in raw.items():
-        if key not in ("version", "poll_minutes", "providers"):
-            config[key] = copy.deepcopy(value)
+        if key not in ("version", "poll_minutes", "providers") and str(key).lower() not in always_secret_lower:
+            config[key] = _strip_secret_keys(value, always_secret_lower)
 
     try:
         poll = int(raw.get("poll_minutes", DEFAULT_POLL_MINUTES))
@@ -171,10 +185,11 @@ def _normalise(raw: Any) -> dict[str, Any]:
         used_ids.add(instance.instance_id)
         _drop_secret_settings(instance)
         normalised_entry = instance.to_dict()
-        secret_keys = _secret_keys_for(instance.kind)
+        secret_keys_lower = {k.lower() for k in _secret_keys_for(instance.kind)} | always_secret_lower
+        normalised_entry["settings"] = _strip_secret_keys(normalised_entry.get("settings", {}), secret_keys_lower)
         for key, value in entry.items():
-            if key not in normalised_entry and key not in secret_keys:
-                normalised_entry[key] = copy.deepcopy(value)
+            if key not in normalised_entry and str(key).lower() not in secret_keys_lower:
+                normalised_entry[key] = _strip_secret_keys(value, secret_keys_lower)
         config["providers"].append(normalised_entry)
     return config
 
@@ -183,7 +198,7 @@ def load_config(path: Path | None = None) -> dict[str, Any]:
     """Read config.json. Never raises: returns defaults on any problem."""
     try:
         target = Path(path) if path is not None else config_path()
-        text = target.read_text(encoding="utf-8")
+        text = target.read_text(encoding="utf-8-sig")
         if not text.strip():
             return default_config()
         return _normalise(json.loads(text))
@@ -265,9 +280,8 @@ def _drop_secret_settings(instance: ProviderInstance) -> None:
     tool or half-written) must not keep it: the key belongs in the key store,
     and a file that holds one is a file that leaks one.
     """
-    secret_keys = _secret_keys_for(instance.kind)
-    for key in [key for key in instance.settings if key in secret_keys]:
-        instance.settings.pop(key)
+    secret_keys_lower = {k.lower() for k in _secret_keys_for(instance.kind)}
+    instance.settings = _strip_secret_keys(instance.settings, secret_keys_lower)
 
 
 def add_instance(config: dict[str, Any], instance: ProviderInstance) -> None:
@@ -283,13 +297,14 @@ def update_instance(config: dict[str, Any], instance: ProviderInstance) -> None:
     """Replace the entry with the same ``instance_id`` (in place)."""
     _check_no_secrets(instance)
     providers = config.setdefault("providers", [])
-    secret_keys = _secret_keys_for(instance.kind)
+    secret_keys_lower = {k.lower() for k in _secret_keys_for(instance.kind)}
     for index, entry in enumerate(providers):
         if isinstance(entry, dict) and entry.get("instance_id") == instance.instance_id:
             updated = instance.to_dict()
+            updated["settings"] = _strip_secret_keys(updated.get("settings", {}), secret_keys_lower)
             for key, value in entry.items():
-                if key not in updated and key not in secret_keys:
-                    updated[key] = copy.deepcopy(value)
+                if key not in updated and str(key).lower() not in secret_keys_lower:
+                    updated[key] = _strip_secret_keys(value, secret_keys_lower)
             providers[index] = updated
             return
     raise KeyError(f"No provider with id {instance.instance_id}.")

@@ -19,14 +19,13 @@ if str(REPO_ROOT) not in sys.path:
 from widget_core.layout_lock import LayoutLockClient  # noqa: E402
 from widget_core.registry import register_widget, todo_widget_spec  # noqa: E402
 
-LOCK_SCRIPT_CANDIDATES = (
-    Path(r"C:\b\aiwork_lock_unified\_shared\desktop_layout_lock.py"),
-    REPO_ROOT.parent / "_shared" / "desktop_layout_lock.py",
-)
-
-
 def _find_lock_dir() -> Path | None:
-    for cand in LOCK_SCRIPT_CANDIDATES:
+    env_script = os.environ.get("DESKTOP_LAYOUT_LOCK_SCRIPT", "").strip()
+    candidates: list[Path] = []
+    if env_script:
+        candidates.append(Path(env_script))
+    candidates.append(REPO_ROOT.parent / "_shared" / "desktop_layout_lock.py")
+    for cand in candidates:
         if cand.is_file():
             return cand.parent
     return None
@@ -75,6 +74,31 @@ class LayoutLockIntegrationTests(unittest.TestCase):
         self.assertFalse(st.locked)
         self.assertFalse(st.profile_exists)
 
+    def test_stopped_daemon_distinguishes_saved_preference_from_enforcement(self) -> None:
+        stub_dir = self.tmp / "stub_ctrl"
+        stub_dir.mkdir(parents=True, exist_ok=True)
+        (stub_dir / "desktop_layout_lock.py").write_text("# stub\n", encoding="utf-8")
+        self.lock_data.mkdir(parents=True, exist_ok=True)
+        (self.lock_data / "profiles.json").write_text(
+            json.dumps({"locked": True, "profiles": {}}), encoding="utf-8"
+        )
+        client = LayoutLockClient(controller_dir=stub_dir, data_dir=self.lock_data)
+        with mock.patch("widget_core.layout_lock._probe_daemon_mutex", return_value=False):
+            st_stopped = client.status()
+        self.assertTrue(st_stopped.available)
+        self.assertFalse(st_stopped.running)
+        self.assertFalse(st_stopped.enforcing)
+        self.assertFalse(st_stopped.locked)
+        self.assertTrue(st_stopped.saved_locked)
+        self.assertIn("Not enforcing", st_stopped.summary_text())
+        self.assertIn("daemon stopped", st_stopped.summary_text())
+
+        with mock.patch("widget_core.layout_lock._probe_daemon_mutex", return_value=True):
+            st_running = client.status()
+        self.assertTrue(st_running.enforcing)
+        self.assertTrue(st_running.locked)
+        self.assertIn("Active (Locked)", st_running.summary_text())
+
     def test_lease_unlock_rearrange_relock_and_restart_persistence(self) -> None:
         lock_dir = _find_lock_dir()
         if lock_dir is None:
@@ -111,9 +135,11 @@ class LayoutLockIntegrationTests(unittest.TestCase):
         })
 
         client = LayoutLockClient(controller_dir=lock_dir, data_dir=self.lock_data)
-        st = client.status()
+        with mock.patch("widget_core.layout_lock._probe_daemon_mutex", return_value=True):
+            st = client.status()
         self.assertTrue(st.available)
         self.assertTrue(st.locked)
+        self.assertTrue(st.enforcing)
         self.assertTrue(st.profile_exists)
 
         # Register To-Do and confirm lease skips only To-Do.
@@ -134,7 +160,12 @@ class LayoutLockIntegrationTests(unittest.TestCase):
 
         # Reload via fresh client instance (controller restart simulation).
         fresh_client = LayoutLockClient(controller_dir=lock_dir, data_dir=self.lock_data)
-        self.assertTrue(fresh_client.status().locked)
+        with mock.patch("widget_core.layout_lock._probe_daemon_mutex", return_value=False):
+            st_down = fresh_client.status()
+        self.assertTrue(st_down.saved_locked)
+        self.assertFalse(st_down.enforcing)
+        with mock.patch("widget_core.layout_lock._probe_daemon_mutex", return_value=True):
+            self.assertTrue(fresh_client.status().locked)
         reloaded = json.loads((self.lock_data / "profiles.json").read_text(encoding="utf-8"))
         widgets = reloaded["profiles"][topo]["widgets"]
         self.assertEqual(widgets["todowidget.exe|to-do widget"], [-720, 910, 452, 460])

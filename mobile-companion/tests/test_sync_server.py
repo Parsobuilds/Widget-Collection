@@ -51,6 +51,64 @@ class SyncServerTest(unittest.TestCase):
         # Empty string only if optional segno is not installed; non-empty when installed
         self.assertIsInstance(qr, str)
 
+    def test_usage_monitor_endpoint_with_populated_rows(self) -> None:
+        from unittest import mock
+
+        usage_dir = COMPANION_DIR.parent / "usage-monitor"
+        if str(usage_dir) not in sys.path:
+            sys.path.insert(0, str(usage_dir))
+        from models import UsageRow
+
+        sample_rows = [
+            UsageRow(
+                provider_id="p1",
+                provider_label="Demo Claude",
+                provider_kind="claude_code",
+                model_id="five_hour",
+                model_label="5-hour limit",
+                percent_used=42.0,
+                reset_text="2h 10m",
+                status="ok",
+            ),
+            UsageRow(
+                provider_id="p1",
+                provider_label="Demo Claude",
+                provider_kind="claude_code",
+                model_id="opus_weekly",
+                model_label="Opus weekly",
+                percent_used=18.5,
+                reset_text="4d 1h",
+                status="ok",
+            ),
+            UsageRow(
+                provider_id="p2",
+                provider_label="Demo API",
+                provider_kind="custom_json",
+                model_id="credits",
+                model_label="Balance",
+                credit_balance_usd=12.50,
+                credit_spent_usd=7.50,
+                credit_cap_usd=20.00,
+                status="ok",
+            ),
+        ]
+        client = sync_server.app.test_client()
+        with mock.patch.object(sync_server, "_wc_collect_rows", return_value=(sample_rows, False, "19:00")), \
+                mock.patch.object(sync_server, "_usage_cache", object()), \
+                mock.patch.object(sync_server, "load_usage_config", return_value={"favourites": ["p1:opus_weekly"]}):
+            resp = client.get("/api/usage-monitor", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+        self.assertEqual(resp.status_code, 200)
+        body = resp.get_json()
+        self.assertEqual(len(body["rows"]), 3)
+        self.assertEqual(body["rows"][0]["provider_id"], "p1")
+        self.assertTrue(body["rows"][0]["header_window"])
+        self.assertEqual(body["rows"][1]["star_key"], "p1:opus_weekly")
+        self.assertEqual(body["rows"][1]["display_name"], "Opus weekly")
+        self.assertEqual(len(body["credits"]), 1)
+        self.assertAlmostEqual(body["credits"][0]["balance_usd"], 12.50)
+        self.assertEqual(len(body["summaries"]), 2)
+        self.assertEqual(body["favourites"], ["p1:opus_weekly"])
+
     def test_blocks_untrusted_origin_and_host(self) -> None:
         client = sync_server.app.test_client()
         r = client.get(

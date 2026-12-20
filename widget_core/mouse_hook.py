@@ -29,6 +29,8 @@ WM_RBUTTONDOWN = 0x0204
 WM_RBUTTONUP = 0x0205
 WM_MOUSEWHEEL = 0x020A
 GA_ROOT = 2
+VK_LBUTTON = 0x01
+DESKTOP_SURFACE_CLASSES = frozenset({"SysListView32", "SHELLDLL_DefView", "WorkerW", "Progman"})
 
 
 class MSLLHOOKSTRUCT(ctypes.Structure):
@@ -105,6 +107,10 @@ class DesktopCardHook:
                 ctypes.POINTER(ctypes.wintypes.RECT),
             ]
             self._u.GetCursorPos.argtypes = [ctypes.POINTER(ctypes.wintypes.POINT)]
+            self._u.GetClassNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+            self._u.GetClassNameW.restype = ctypes.c_int
+            self._u.GetAsyncKeyState.argtypes = [ctypes.c_int]
+            self._u.GetAsyncKeyState.restype = ctypes.c_short
             self._callback = self._proc_type(self._proc)
 
     def start(self) -> None:
@@ -159,13 +165,30 @@ class DesktopCardHook:
             self._u.UnhookWindowsHookEx(self._hook)
             self._hook = None
 
+    def _notify_widget_cancel(self) -> None:
+        if hasattr(self.widget, "cancel_interaction"):
+            self.widget.cancel_interaction()
+        elif hasattr(self.widget, "_cancel_interaction"):
+            self.widget._cancel_interaction()
+        elif hasattr(self.widget, "end_resize"):
+            self.widget.end_resize()
+
+    def _cancel_gestures(self, *, notify_widget: bool = True) -> None:
+        had_active = bool(self._rs is not None or (self._grab is not None and self._moved))
+        self._rpress = None
+        self._grab = None
+        self._rs = None
+        self._press = None
+        self._moved = False
+        self._zone = None
+        if notify_widget and had_active:
+            QTimer.singleShot(0, self._notify_widget_cancel)
+
     def stop(self) -> None:
         if self._timer is not None:
             self._timer.stop()
             self._timer = None
-        self._grab = None
-        self._rs = None
-        self._rpress = None
+        self._cancel_gestures(notify_widget=True)
         self.uninstall()
 
     def _card_rect(self):
@@ -178,8 +201,18 @@ class DesktopCardHook:
             return None
         return rect
 
+    def _window_class(self, hwnd: int) -> str:
+        if self._u is None or not hwnd or not hasattr(self._u, "GetClassNameW"):
+            return ""
+        buf = ctypes.create_unicode_buffer(256)
+        try:
+            length = self._u.GetClassNameW(hwnd, buf, 256)
+            return buf.value if length else ""
+        except Exception:
+            return ""
+
     def _hit(self, x: int, y: int) -> bool:
-        """True iff ``(x, y)`` is inside the card and only the desktop is above it."""
+        """True iff ``(x, y)`` is inside the card and only the desktop surface is above it."""
         rect = self._card_rect()
         if rect is None or not (rect.left <= x < rect.right and rect.top <= y < rect.bottom):
             return False
@@ -191,8 +224,14 @@ class DesktopCardHook:
         under = self._u.WindowFromPoint(ctypes.wintypes.POINT(x, y)) or 0
         if under == card:
             return True
+        if not under:
+            return False
         desktop_root = self._u.GetAncestor(card, GA_ROOT) or 0
-        return bool(under) and (self._u.GetAncestor(under, GA_ROOT) or 0) == desktop_root
+        if not desktop_root or (self._u.GetAncestor(under, GA_ROOT) or 0) != desktop_root:
+            return False
+        if under == desktop_root:
+            return True
+        return self._window_class(under) in DESKTOP_SURFACE_CLASSES
 
     def _dispatch_right_click(self, screen_x: int, screen_y: int) -> None:
         rect = self._card_rect()
@@ -223,7 +262,18 @@ class DesktopCardHook:
         try:
             # Never intercept while an application popup menu is open.
             if self._popup_open():
-                self._rpress = None
+                self._cancel_gestures()
+                return self._call_next(code, wparam, lparam)
+
+            # Cancel any in-flight drag/resize if left mouse button is no longer held.
+            if (
+                wparam == WM_MOUSEMOVE
+                and (self._rs is not None or self._grab is not None)
+                and self._u is not None
+                and hasattr(self._u, "GetAsyncKeyState")
+                and (int(self._u.GetAsyncKeyState(VK_LBUTTON)) & 0x8000) == 0
+            ):
+                self._cancel_gestures()
                 return self._call_next(code, wparam, lparam)
 
             if code == 0 and self.widget.desktop_hook_allowed():
@@ -327,11 +377,7 @@ class DesktopCardHook:
                         return 1
 
             elif self._grab is not None or self._rs is not None or self._rpress is not None:
-                if self._rs is not None:
-                    QTimer.singleShot(0, self.widget.end_resize)
-                self._grab = None
-                self._rs = None
-                self._rpress = None
+                self._cancel_gestures()
         except Exception as exc:
             if not self._failed:
                 self._failed = True

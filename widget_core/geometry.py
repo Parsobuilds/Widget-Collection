@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from dataclasses import dataclass
 from typing import Callable, Iterable, Optional
 
@@ -150,6 +152,61 @@ def resize_rect_physical(
     x = int(round(right / scale)) - w if "L" in edges else int(round(left / scale))
     y = int(round(bottom / scale)) - h if "T" in edges else int(round(top / scale))
     return x, y, w, h
+
+
+def logical_to_native_rect(
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+    dpr: float = 1.0,
+    screen_origin_logical: tuple[float, float] = (0.0, 0.0),
+    screen_origin_native: tuple[float, float] = (0.0, 0.0),
+) -> tuple[int, int, int, int]:
+    """Convert a widget's logical rectangle to monitor-relative physical pixels."""
+    scale = dpr if dpr and dpr > 0 else 1.0
+    slx, sly = screen_origin_logical
+    snx, sny = screen_origin_native
+    nx = int(round(snx + (x - slx) * scale))
+    ny = int(round(sny + (y - sly) * scale))
+    nw = max(1, int(round(width * scale)))
+    nh = max(1, int(round(height * scale)))
+    return nx, ny, nw, nh
+
+
+def native_window_rect(widget: QtWidgets.QWidget) -> tuple[int, int, int, int]:
+    """Return ``(x, y, w, h)`` in native physical screen pixels for layout sync."""
+    if (
+        sys.platform.startswith("win")
+        and os.environ.get("QT_QPA_PLATFORM", "").strip().lower() != "offscreen"
+        and widget.isVisible()
+    ):
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            rect = wintypes.RECT()
+            hwnd = int(widget.winId())
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            if hwnd and user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                w, h = rect.right - rect.left, rect.bottom - rect.top
+                if w > 0 and h > 0:
+                    return int(rect.left), int(rect.top), int(w), int(h)
+        except Exception:
+            pass
+
+    geo = widget.geometry()
+    dpr = widget.devicePixelRatio() or 1.0
+    screen = widget.screen() or QtWidgets.QApplication.primaryScreen()
+    slx, sly = 0.0, 0.0
+    if screen is not None:
+        sg = screen.geometry()
+        slx, sly = float(sg.x()), float(sg.y())
+    return logical_to_native_rect(
+        geo.x(), geo.y(), geo.width(), geo.height(), dpr=dpr,
+        screen_origin_logical=(slx, sly),
+        screen_origin_native=(slx, sly),
+    )
 
 
 def clamp_to_screens(
@@ -400,9 +457,11 @@ class CardInteractionController:
 
         if was_resizing or (was_dragging and moved):
             geo = self.widget.geometry()
-            self._release_lease()
-            if self._on_committed:
-                self._on_committed(geo.x(), geo.y(), geo.width(), geo.height())
+            try:
+                if self._on_committed:
+                    self._on_committed(geo.x(), geo.y(), geo.width(), geo.height())
+            finally:
+                self._release_lease()
             event.accept()
             return True
 

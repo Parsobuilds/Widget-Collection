@@ -1,12 +1,14 @@
+diff --git a/weather_widget/weather_widget.py b/weather_widget/weather_widget.py
+index 7b05f97..0e9deab 100644
 --- a/weather_widget/weather_widget.py
 +++ b/weather_widget/weather_widget.py
-@@ -1,56 +1,364 @@
+@@ -1,56 +1,385 @@
+-import sys
 +from __future__ import annotations
 +
 +import os
-+import subprocess
- import sys
--import subprocess
+ import subprocess
++import sys
  from pathlib import Path
 +
  from PySide6 import QtCore, QtGui, QtWidgets
@@ -22,15 +24,18 @@
 +
 +from widget_core.config import (  # noqa: E402
 +    app_data_dir,
++    get_os_autostart,
 +    load_json_config,
 +    read_background_config,
 +    save_background_config,
 +    save_json_config,
++    set_os_autostart,
 +)
 +from widget_core.geometry import (  # noqa: E402
 +    CardInteractionController,
 +    EdgeMargins,
 +    clamp_to_screens,
++    native_window_rect,
 +)
 +from widget_core.layout_lock import LayoutLockClient  # noqa: E402
 +from widget_core.menu import (  # noqa: E402
@@ -159,9 +164,8 @@
          self.layout.addWidget(self.refresh_btn)
 -        
 -        self.update_weather()
--
+ 
 -    def update_weather(self):
-+
 +        self.interaction = CardInteractionController(
 +            self,
 +            is_locked=lambda: bool(self.config.get("locked", False)),
@@ -171,7 +175,7 @@
 +            on_geometry_changed=self._on_geometry_changed,
 +            on_geometry_committed=self._on_geometry_committed,
 +            layout_lock=self.layout_lock,
-+            widget_key_fn=lambda: self.spec.lock_key(),
++            widget_key_fn=self._lock_key,
 +        )
 +
 +        self.menu_handles = build_widget_menu(
@@ -185,7 +189,7 @@
 +                on_set_blur=lambda r: save_background_config({"blur_radius": float(r)}),
 +                on_choose_bg=self._choose_background,
 +                on_reset_bg=lambda: save_background_config({"image_path": ""}),
-+                get_autostart=lambda: bool(self.config.get("autostart", False)),
++                get_autostart=self._get_autostart,
 +                set_autostart=self._set_autostart,
 +                layout_lock=self.layout_lock,
 +                on_quit=self._quit_app,
@@ -236,19 +240,33 @@
 +    def _on_geometry_changed(self, _x: int, _y: int, _w: int, _h: int) -> None:
 +        self._save_timer.start()
 +
-+    def _on_geometry_committed(self, x: int, y: int, w: int, h: int) -> None:
++    def _lock_key(self) -> str:
++        proc = Path(sys.executable).name if getattr(sys, "executable", "") else ""
++        if proc.lower() in {p.lower() for p in self.spec.process_names}:
++            return self.spec.lock_key(proc)
++        return self.spec.lock_key()
++
++    def _autostart_command(self) -> str:
++        if getattr(sys, "frozen", False):
++            return f'"{sys.executable}"'
++        return f'"{sys.executable}" "{Path(__file__).resolve()}"'
++
++    def _get_autostart(self) -> bool:
++        return get_os_autostart("DesktopWidgets.WeatherSummary")
++
++    def _on_geometry_committed(self, _x: int, _y: int, _w: int, _h: int) -> None:
 +        self._save_timer.stop()
 +        self.save_config()
-+        self.layout_lock.sync_widget_geometry(self.spec.lock_key(), x, y, w, h)
++        nx, ny, nw, nh = native_window_rect(self)
++        self.layout_lock.sync_widget_geometry(self._lock_key(), nx, ny, nw, nh)
 +
 +    def set_locked(self, locked: bool) -> None:
 +        self.config["locked"] = bool(locked)
 +        if locked:
 +            self.interaction.cancel()
 +        self.save_config()
-+        self.layout_lock.sync_widget_geometry(
-+            self.spec.lock_key(), self.x(), self.y(), self.width(), self.height()
-+        )
++        nx, ny, nw, nh = native_window_rect(self)
++        self.layout_lock.sync_widget_geometry(self._lock_key(), nx, ny, nw, nh)
 +        self.update()
 +
 +    def set_always_on_top(self, enabled: bool) -> None:
@@ -262,8 +280,9 @@
 +        self.update()
 +
 +    def _set_autostart(self, enabled: bool) -> None:
-+        self.config["autostart"] = bool(enabled)
-+        self.save_config()
++        if set_os_autostart("DesktopWidgets.WeatherSummary", self._autostart_command(), bool(enabled)):
++            self.config["autostart"] = bool(enabled)
++            self.save_config()
 +
 +    def _choose_background(self) -> None:
 +        path, _ = QtWidgets.QFileDialog.getOpenFileName(
@@ -294,7 +313,7 @@
 +        )
 +        behavior = BehaviorLayoutSection(
 +            locked=bool(self.config.get("locked", False)),
-+            autostart=bool(self.config.get("autostart", False)),
++            autostart=self._get_autostart(),
 +            always_on_top=bool(self.config.get("always_on_top", True)),
 +            layout_lock=self.layout_lock,
 +        )
@@ -313,6 +332,9 @@
 +        if dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted:
 +            prev_top = bool(self.config.get("always_on_top", True))
 +            vals = dlg.behavior.values() if dlg.behavior else {}
++            if "autostart" in vals:
++                self._set_autostart(bool(vals["autostart"]))
++                vals = {k: v for k, v in vals.items() if k != "autostart"}
 +            self.config.update(vals)
 +            if bool(self.config.get("always_on_top", True)) != prev_top:
 +                self._apply_window_flags()

@@ -11,8 +11,13 @@ import copy
 import json
 import os
 import sys
+import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+_HELD_LOCKS = threading.local()
 
 SUITE_DIR_NAME = "DesktopWidgets"
 LEGACY_DIR_NAME = "LegacyWidgets"
@@ -119,28 +124,108 @@ def load_json_config(path: str | Path, defaults: dict[str, Any] | None = None) -
     return merged
 
 
+@contextmanager
+def interprocess_file_lock(path: str | Path, timeout: float = 5.0) -> Iterator[None]:
+    """Cross-platform advisory lock (reentrant per thread) using ``<path>.lock``."""
+    raw_abs = os.path.abspath(str(path))
+    if raw_abs.startswith("\\\\?\\"):
+        raw_abs = raw_abs[4:]
+    target = Path(raw_abs)
+    lock_path = target.with_name(f"{target.name}.lock")
+    lock_key = os.path.normcase(str(lock_path))
+    held: dict[str, int] = getattr(_HELD_LOCKS, "counts", {})
+    if not hasattr(_HELD_LOCKS, "counts"):
+        _HELD_LOCKS.counts = held
+    if held.get(lock_key, 0) > 0:
+        held[lock_key] += 1
+        try:
+            yield
+        finally:
+            held[lock_key] -= 1
+            if held[lock_key] <= 0:
+                held.pop(lock_key, None)
+        return
+
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(lock_path, "a+b")
+    acquired = False
+    deadline = time.monotonic() + max(0.1, float(timeout))
+    try:
+        if is_windows():
+            import msvcrt
+
+            while True:
+                try:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    acquired = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Timed out waiting for lock {lock_path}")
+                    time.sleep(0.01)
+        else:
+            import fcntl
+
+            while True:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    acquired = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Timed out waiting for lock {lock_path}")
+                    time.sleep(0.01)
+        held[lock_key] = 1
+        yield
+    finally:
+        held.pop(lock_key, None)
+        if acquired:
+            try:
+                if is_windows():
+                    import msvcrt
+
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        handle.close()
+
+
 def save_json_config(
     path: str | Path,
     data: dict[str, Any],
     *,
     preserve_disk_unknown: bool = False,
 ) -> None:
-    """Atomically write a JSON dictionary via a sibling ``.tmp`` file.
+    """Atomically write a JSON dictionary via a unique sibling ``.tmp`` file.
 
     When ``preserve_disk_unknown`` is True, any keys currently on disk that are
     missing from ``data`` are kept rather than silently discarded.
     """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    payload: dict[str, Any] = {}
-    if preserve_disk_unknown:
-        existing = _read_json_dict(target)
-        if existing is not None:
-            payload.update(existing)
-    payload.update(data)
-    tmp = target.with_name(target.name + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    os.replace(tmp, target)
+    with interprocess_file_lock(target):
+        payload: dict[str, Any] = {}
+        if preserve_disk_unknown:
+            existing = _read_json_dict(target)
+            if existing is not None:
+                payload.update(existing)
+        payload.update(data)
+        tmp = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            os.replace(tmp, target)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
 
 
 def merge_save_json(path: str | Path, updates: dict[str, Any]) -> dict[str, Any]:
@@ -188,3 +273,71 @@ def save_background_config(
     data.update(updates)
     save_json_config(target, data)
     return data
+
+
+def _linux_autostart_file(entry_name: str) -> Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg) if xdg and os.path.isabs(xdg) else (Path(os.environ.get("HOME", "").strip() or Path.home()) / ".config")
+    safe = "".join(ch for ch in entry_name if ch.isascii() and (ch.isalnum() or ch in "-_."))
+    return base / "autostart" / f"{safe or 'desktop-widget'}.desktop"
+
+
+def get_os_autostart(entry_name: str) -> bool:
+    """Return True when the widget has an OS login autostart entry."""
+    if is_windows():
+        try:
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Run",
+                0,
+                winreg.KEY_READ,
+            ) as key:
+                val, _kind = winreg.QueryValueEx(key, entry_name)
+                return bool(val)
+        except OSError:
+            return False
+    return _linux_autostart_file(entry_name).is_file()
+
+
+def set_os_autostart(entry_name: str, command: str, enabled: bool) -> bool:
+    """Add or remove the OS login autostart entry; return True on success."""
+    if is_windows():
+        try:
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Run",
+                0,
+                winreg.KEY_SET_VALUE,
+            ) as key:
+                if enabled:
+                    winreg.SetValueEx(key, entry_name, 0, winreg.REG_SZ, command)
+                else:
+                    try:
+                        winreg.DeleteValue(key, entry_name)
+                    except FileNotFoundError:
+                        pass
+            return True
+        except OSError:
+            return False
+    desktop_file = _linux_autostart_file(entry_name)
+    try:
+        if enabled:
+            desktop_file.parent.mkdir(parents=True, exist_ok=True)
+            content = (
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                f"Name={entry_name}\n"
+                f"Exec={command}\n"
+                "Terminal=false\n"
+                "X-GNOME-Autostart-enabled=true\n"
+            )
+            desktop_file.write_text(content, encoding="utf-8")
+        elif desktop_file.is_file():
+            desktop_file.unlink()
+        return True
+    except OSError:
+        return False

@@ -13,12 +13,13 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .config import is_windows
+from .config import interprocess_file_lock, is_windows
 
 LOCK_DIR_ENV = "DESKTOP_LAYOUT_LOCK_DIR"
 MUTEX_NAME = "Local\\TomDesktopLayoutLock"
@@ -37,13 +38,28 @@ class GlobalLockStatus:
     profile_exists: bool
     controller_dir: str
     reason: str
+    saved_locked: bool | None = None
+
+    def __post_init__(self) -> None:
+        if self.saved_locked is None:
+            object.__setattr__(self, "saved_locked", bool(self.locked))
+
+    @property
+    def enforcing(self) -> bool:
+        """True only when the controller is available, running, and saved locked."""
+        return bool(self.available and self.running and self.saved_locked)
 
     def summary_text(self) -> str:
         if not self.available:
             return f"Global layout lock: Unavailable ({self.reason})"
-        state = "Locked" if self.locked else "Unlocked"
-        daemon = "daemon running" if self.running else "daemon stopped"
-        return f"Global layout lock: {state} ({daemon})"
+        if not self.profile_exists:
+            return "Global layout lock: Not configured (no saved layout profile yet)"
+        if self.running:
+            if self.saved_locked:
+                return "Global layout lock: Active (Locked)"
+            return "Global layout lock: Unlocked (daemon running)"
+        pref = "Locked" if self.saved_locked else "Unlocked"
+        return f"Global layout lock: Not enforcing — daemon stopped (saved preference: {pref})"
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -56,9 +72,16 @@ def _read_json(path: Path) -> dict[str, Any] | None:
 
 def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
 
 def _probe_daemon_mutex() -> bool:
@@ -249,10 +272,11 @@ class LayoutLockClient:
         return GlobalLockStatus(
             available=True,
             running=running,
-            locked=locked,
+            locked=bool(running and locked),
             profile_exists=profile_exists,
             controller_dir=str(script.parent),
             reason="" if profile_exists else "no saved layout profile yet",
+            saved_locked=locked,
         )
 
     def begin_local_edit(self, widget_key: str, ttl_seconds: float = 60.0) -> bool:
@@ -263,26 +287,27 @@ class LayoutLockClient:
         data_dir = self._data_dir()
         if data_dir is None or (not data_dir.exists() and not (self._resolve_controller_script()[0])):
             return False
-        leases = _read_json(edits_path) or {}
-        now = time.time()
-        # Prune stale/dead leases while writing ours.
-        cleaned: dict[str, Any] = {}
-        for k, entry in leases.items():
-            if not isinstance(entry, dict):
-                continue
-            try:
-                exp = float(entry.get("expires", 0))
-            except (TypeError, ValueError):
-                continue
-            pid = entry.get("pid")
-            if exp > now and isinstance(pid, int) and _is_pid_alive(pid):
-                cleaned[k] = entry
-        cleaned[widget_key.strip().lower()] = {
-            "pid": os.getpid(),
-            "expires": now + max(1.0, float(ttl_seconds)),
-        }
         try:
-            _atomic_write_json(edits_path, cleaned)
+            with interprocess_file_lock(edits_path):
+                leases = _read_json(edits_path) or {}
+                now = time.time()
+                # Prune stale/dead leases while writing ours.
+                cleaned: dict[str, Any] = {}
+                for k, entry in leases.items():
+                    if not isinstance(entry, dict):
+                        continue
+                    try:
+                        exp = float(entry.get("expires", 0))
+                    except (TypeError, ValueError):
+                        continue
+                    pid = entry.get("pid")
+                    if exp > now and isinstance(pid, int) and _is_pid_alive(pid):
+                        cleaned[k] = entry
+                cleaned[widget_key.strip().lower()] = {
+                    "pid": os.getpid(),
+                    "expires": now + max(1.0, float(ttl_seconds)),
+                }
+                _atomic_write_json(edits_path, cleaned)
             return True
         except OSError:
             return False
@@ -292,15 +317,16 @@ class LayoutLockClient:
         edits_path = self._active_edits_path()
         if edits_path is None or not edits_path.is_file():
             return False
-        leases = _read_json(edits_path)
-        if not leases:
-            return False
         norm = widget_key.strip().lower()
-        remaining = {k: v for k, v in leases.items() if k.strip().lower() != norm}
-        if len(remaining) == len(leases):
-            return False
         try:
-            _atomic_write_json(edits_path, remaining)
+            with interprocess_file_lock(edits_path):
+                leases = _read_json(edits_path)
+                if not leases:
+                    return False
+                remaining = {k: v for k, v in leases.items() if k.strip().lower() != norm}
+                if len(remaining) == len(leases):
+                    return False
+                _atomic_write_json(edits_path, remaining)
             return True
         except OSError:
             return False
@@ -386,12 +412,13 @@ class LayoutLockClient:
                 return False
         if not profile_path.is_file():
             return False
-        store = _read_json(profile_path)
-        if store is None:
-            return False
-        store["locked"] = False
         try:
-            _atomic_write_json(profile_path, store)
+            with interprocess_file_lock(profile_path):
+                store = _read_json(profile_path)
+                if store is None:
+                    return False
+                store["locked"] = False
+                _atomic_write_json(profile_path, store)
             return True
         except OSError:
             return False

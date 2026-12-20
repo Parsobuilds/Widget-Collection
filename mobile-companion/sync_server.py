@@ -1170,28 +1170,37 @@ def api_get_usage():
     cfg = load_usage_config() if load_usage_config else {}
     favs = list(cfg.get("favourites") or [])
     credits = build_credit_rows(rows)
-    payload_rows = [
-        {
-            "provider": r.provider,
-            "provider_label": getattr(r, "provider_label", r.provider),
+    summaries = build_provider_summaries(rows)
+    summary_by_provider = {s.provider_id: s for s in summaries}
+    payload_rows = []
+    for r in rows:
+        summary = summary_by_provider.get(r.provider_id)
+        display_row = model_display_row(r, summary) if summary is not None else r
+        payload_rows.append({
+            "provider": r.provider_id,
+            "provider_id": r.provider_id,
+            "provider_label": r.provider_label or r.provider_id,
             "model_id": r.model_id,
-            "display_name": model_display_row(r),
-            "star_key": f"{r.provider}:{r.model_id}",
-            "percent_used": r.percent_used,
-            "reset_text": format_reset_countdown(r.resets_at) or r.reset_text or r.reason or "",
+            "display_name": display_row.model_label or r.model_label or r.model_id,
+            "star_key": r.star_key,
+            "percent_used": display_row.percent_used,
+            "reset_text": format_reset_countdown(display_row.resets_at) or display_row.reset_text or display_row.reason or "",
             "status": r.status,
-            "compact": is_compact_row(r),
-            "header_window": is_header_window_row(r),
+            "compact": is_compact_row(display_row),
+            "header_window": is_header_window_row(r, summary) if summary is not None else False,
             "inline_metrics": uses_inline_metrics(r),
-        }
-        for r in rows
-    ]
+        })
     credit_items = [
         {
-            "provider": c.provider,
-            "label": getattr(c, "provider_label", c.provider),
-            "balance_usd": getattr(c, "credit_balance_usd", None),
-            "reason": c.reason or "",
+            "provider": c.provider_id,
+            "provider_id": c.provider_id,
+            "label": c.provider_label or c.provider_id,
+            "title": c.title,
+            "balance_usd": c.balance_usd,
+            "spent_usd": c.spent_usd,
+            "cap_usd": c.cap_usd,
+            "percent_used": c.percent_used,
+            "reason": c.detail_text or "",
         }
         for c in credits
     ]
@@ -1199,7 +1208,7 @@ def api_get_usage():
         "rows": payload_rows,
         "credits": credit_items,
         "favourites": favs,
-        "summaries": build_provider_summaries(rows),
+        "summaries": [s.to_dict() for s in summaries],
     })
 
 
@@ -1331,6 +1340,11 @@ def main() -> int:
         if ips.get("lan")
         else (f"http://{ips['tailscale']}:{args.port}" if ips.get("tailscale") else f"http://127.0.0.1:{args.port}")
     )
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(errors="replace")
+        except Exception:
+            pass
     print("================================================================")
     print("  Desktop Widgets — Mobile Companion Sync Server")
     print(f"  Host:             {socket.gethostname()}")
@@ -1344,9 +1358,15 @@ def main() -> int:
         print("  Auth:             Bearer token enabled")
     print("================================================================")
     qr_art = render_terminal_qr(primary_url)
-    if qr_art:
-        print("  Scan with your phone camera to connect:\n")
-        print(qr_art)
+    if qr_art and sys.stdout is not None:
+        enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+        try:
+            qr_art.encode(enc)
+        except (UnicodeEncodeError, LookupError):
+            print(f"  Open {primary_url}/pair to scan the QR code (encoding {enc!r} cannot render Unicode blocks).")
+        else:
+            print("  Scan with your phone camera to connect:\n")
+            print(qr_art)
     app.run(host=args.host, port=args.port, debug=False, threaded=True)
     return 0
 

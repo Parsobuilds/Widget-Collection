@@ -90,6 +90,7 @@ from widget_core.geometry import (
     EdgeMargins,
     cursor_for_edges,
     hit_test_edges,
+    native_window_rect,
     resize_rect_logical,
     resize_rect_physical,
 )
@@ -1231,8 +1232,9 @@ class UsageMonitorWidget(QtWidgets.QWidget):
 
     def _sync_layout_geometry(self) -> None:
         try:
+            nx, ny, nw, nh = native_window_rect(self)
             self.layout_lock.sync_widget_geometry(
-                self._lock_key(), self._pos[0], self._pos[1], self._w, self._height
+                self._lock_key(), nx, ny, nw, nh
             )
         except Exception:
             pass
@@ -1243,6 +1245,9 @@ class UsageMonitorWidget(QtWidgets.QWidget):
         if not IS_WINDOWS:
             return bool(self.config.get("drag_on_desktop", True))
         return False
+
+    def cancel_interaction(self) -> None:
+        self._cancel_interaction()
 
     def _cancel_interaction(self) -> None:
         was_resizing = bool(self._resize_edges or self._resizing)
@@ -1319,8 +1324,10 @@ class UsageMonitorWidget(QtWidgets.QWidget):
         self.config["w"], self.config["h"] = self._w, self._height
         self.config["x"], self.config["y"] = self._pos
         save_config(self.config)
-        self._release_edit_lease()
-        self._sync_layout_geometry()
+        try:
+            self._sync_layout_geometry()
+        finally:
+            self._release_edit_lease()
         self._blurred = None
         self.refresh_blur(force=True)
         self.update()
@@ -1350,8 +1357,10 @@ class UsageMonitorWidget(QtWidgets.QWidget):
     def finish_drag(self) -> None:
         self.config["x"], self.config["y"] = self._pos
         save_config(self.config)
-        self._release_edit_lease()
-        self._sync_layout_geometry()
+        try:
+            self._sync_layout_geometry()
+        finally:
+            self._release_edit_lease()
         self._blurred = None
         self.refresh_blur(force=True)
         self.update()
@@ -1502,14 +1511,15 @@ class UsageMonitorWidget(QtWidgets.QWidget):
                 self.config["x"], self.config["y"] = self._pos
                 self.config["w"], self.config["h"] = self._w, self._height
                 save_config(self.config)
-                self._release_edit_lease()
-                self._sync_layout_geometry()
+                try:
+                    self._sync_layout_geometry()
+                finally:
+                    self._release_edit_lease()
                 self._blurred = None
                 self.refresh_blur(force=True)
                 self.update()
                 event.accept()
                 return
-            self._release_edit_lease()
             if (
                 press is not None
                 and not dragged
@@ -1520,12 +1530,15 @@ class UsageMonitorWidget(QtWidgets.QWidget):
                 zone = self.zone_at(press[2], press[3])
                 if zone:
                     self.handle_zone(zone)
-            if was_grab and (move_mode(self.config) or (not IS_WINDOWS and dragged)):
-                self.config["x"], self.config["y"] = self._pos
-                self.config["w"], self.config["h"] = self._w, self._height
-                save_config(self.config)
-                if dragged:
-                    self._sync_layout_geometry()
+            try:
+                if was_grab and (move_mode(self.config) or (not IS_WINDOWS and dragged)):
+                    self.config["x"], self.config["y"] = self._pos
+                    self.config["w"], self.config["h"] = self._w, self._height
+                    save_config(self.config)
+                    if dragged:
+                        self._sync_layout_geometry()
+            finally:
+                self._release_edit_lease()
 
     def hideEvent(self, event: QtGui.QHideEvent) -> None:
         self._cancel_interaction()

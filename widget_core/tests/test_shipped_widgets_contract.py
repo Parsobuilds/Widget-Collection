@@ -254,42 +254,61 @@ from pathlib import Path
 from unittest import mock
 from PySide6 import QtCore, QtWidgets
 sys.path.insert(0, os.getcwd())
-from widget_core.contract import simulate_mouse_drag, trigger_context_menu, validate_menu_contract, validate_resize_bounds, validate_unknown_key_survival, validate_widget_registration
+from widget_core.contract import trigger_context_menu, validate_menu_contract, validate_resize_bounds, validate_unknown_key_survival, validate_widget_registration
 from widget_core.examples.sample_widget import SampleNoteWidget
 from widget_core.layout_lock import LayoutLockClient
 
-lock_cands = (
-    Path(r"C:\b\aiwork_lock_unified\_shared\desktop_layout_lock.py"),
-    Path(os.getcwd()).parent / "_shared" / "desktop_layout_lock.py",
+# Portable stub controller so standalone Windows/Linux checkouts run without external _shared/.
+stub_dir = Path(os.environ["APPDATA"]) / "_stub_controller"
+stub_dir.mkdir(parents=True, exist_ok=True)
+lock_script = stub_dir / "desktop_layout_lock.py"
+lock_script.write_text(
+    '''import json, os, sys
+from pathlib import Path
+def _store_path(): return Path(os.environ["DESKTOP_LAYOUT_LOCK_DIR"]) / "profiles.json"
+def _load(): return json.loads(_store_path().read_text(encoding="utf-8-sig"))
+def _save(d): _store_path().write_text(json.dumps(d, indent=2), encoding="utf-8")
+def widget_key(proc, title):
+    p, t = proc.strip().lower(), title.strip().lower()
+    if p in ("python.exe", "pythonw.exe", "samplefuturewidget.exe") and t == "sample future widget":
+        return f"{p}|{t}"
+    return None
+def sync_widget_spot(key, x, y, w, h):
+    s = _load()
+    topo = next(iter(s["profiles"]))
+    s["profiles"][topo]["widgets"][key.strip().lower()] = [int(x), int(y), int(w), int(h)]
+    _save(s)
+    return True
+if __name__ == "__main__":
+    if len(sys.argv) >= 7 and sys.argv[1] == "update-widget":
+        sync_widget_spot(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6])
+''',
+    encoding="utf-8",
 )
-lock_script = next((p for p in lock_cands if p.is_file()), None)
-assert lock_script is not None, "desktop_layout_lock.py missing"
-spec = importlib.util.spec_from_file_location("_contract_lock_mod", lock_script)
+spec = importlib.util.spec_from_file_location("_portable_lock_stub", lock_script)
 lock_mod = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = lock_mod
 spec.loader.exec_module(lock_mod)
 
 lock_dir = Path(os.environ["APPDATA"]) / "DesktopLayoutLock"
 os.environ["DESKTOP_LAYOUT_LOCK_DIR"] = str(lock_dir)
-disp = lock_mod.Display(r"\\.\DISPLAY1", "SAM#1", "NVIDIA", 0, 0, 2560, 1440, 60, 0, True)
-topo = lock_mod.topology_key([disp])
+topo = "SAM#1"
 lock_dir.mkdir(parents=True, exist_ok=True)
-lock_mod.write_controller_info()
-lock_mod.save_store({
+(lock_dir / "profiles.json").write_text(json.dumps({
     "locked": True,
     "profiles": {
         topo: {
             "saved_at": "2026-12-20 00:00:00",
-            "displays": {disp.monitor_id: disp.to_json()},
+            "displays": {},
             "icons": {},
             "widgets": {"pythonw.exe|flipper zero live": [20, 20, 600, 270]},
         }
     },
-})
+}), encoding="utf-8")
 
 app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 cfg = Path(os.environ["APPDATA"]) / "DesktopWidgets" / "SampleFutureWidget" / "config.json"
-client = LayoutLockClient(controller_dir=lock_script.parent, data_dir=lock_dir)
+client = LayoutLockClient(controller_dir=stub_dir, data_dir=lock_dir)
 w = SampleNoteWidget(config_path=cfg, layout_lock=client, register=True)
 w.show()
 menu_errs = validate_menu_contract(w.context_menu)
@@ -305,12 +324,13 @@ with mock.patch.object(w.context_menu, "popup") as pop:
 
 assert client.set_global_locked(False)
 assert not client.status().locked
-assert lock_mod.sync_widget_spot(w.spec.lock_key("pythonw.exe"), 200, 220, 340, 210, displays=[disp])
-st = lock_mod.load_store()
+key = w._lock_key()
+assert lock_mod.sync_widget_spot(key, 200, 220, 340, 210)
+st = lock_mod._load()
 st["locked"] = True
-lock_mod.save_store(st)
-fresh_client = LayoutLockClient(controller_dir=lock_script.parent, data_dir=lock_dir)
-reloaded = lock_mod.load_store()
+lock_mod._save(st)
+fresh_client = LayoutLockClient(controller_dir=stub_dir, data_dir=lock_dir)
+reloaded = lock_mod._load()
 widgets = reloaded["profiles"][topo]["widgets"]
 print("RESULT_JSON:" + json.dumps({
     "menu_errs": menu_errs,
@@ -318,8 +338,9 @@ print("RESULT_JSON:" + json.dumps({
     "resize_errs": resize_errs,
     "unknown_errs": unknown_errs,
     "pop_count": pop_count,
-    "fresh_locked": fresh_client.status().locked,
-    "sample_spot": widgets.get("pythonw.exe|sample future widget"),
+    "fresh_saved_locked": fresh_client.status().saved_locked,
+    "fresh_enforcing": fresh_client.status().enforcing,
+    "sample_spot": widgets.get(key),
     "flipper_spot": widgets.get("pythonw.exe|flipper zero live"),
 }))
 w.close()
@@ -330,8 +351,70 @@ w.close()
         self.assertEqual(res["resize_errs"], [])
         self.assertEqual(res["unknown_errs"], [])
         self.assertEqual(res["pop_count"], 2)
-        self.assertTrue(res["fresh_locked"])
+        self.assertTrue(res["fresh_saved_locked"])
+        self.assertFalse(res["fresh_enforcing"])
         self.assertEqual(res["sample_spot"], [200, 220, 340, 210])
+        self.assertEqual(res["flipper_spot"], [20, 20, 600, 270])
+
+    def test_real_aiwork_layout_lock_integration(self) -> None:
+        env_script = os.environ.get("DESKTOP_LAYOUT_LOCK_SCRIPT", "").strip()
+        candidates = []
+        if env_script:
+            candidates.append(Path(env_script))
+        candidates.append(REPO_ROOT.parent / "_shared" / "desktop_layout_lock.py")
+        lock_script = next((p for p in candidates if p.is_file()), None)
+        if lock_script is None:
+            self.skipTest("External _shared/desktop_layout_lock.py not present in standalone checkout")
+        code = rf"""
+import importlib.util, json, os, sys
+from pathlib import Path
+from PySide6 import QtWidgets
+sys.path.insert(0, os.getcwd())
+from widget_core.contract import validate_widget_registration
+from widget_core.examples.sample_widget import SampleNoteWidget
+from widget_core.layout_lock import LayoutLockClient
+
+lock_script = Path(r"{lock_script}")
+spec = importlib.util.spec_from_file_location("_real_lock_mod", lock_script)
+lock_mod = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = lock_mod
+spec.loader.exec_module(lock_mod)
+
+lock_dir = Path(os.environ["APPDATA"]) / "DesktopLayoutLock"
+os.environ["DESKTOP_LAYOUT_LOCK_DIR"] = str(lock_dir)
+disp = lock_mod.Display(r"\\.\DISPLAY1", "SAM#1", "NVIDIA", 0, 0, 2560, 1440, 60, 0, True)
+topo = lock_mod.topology_key([disp])
+lock_dir.mkdir(parents=True, exist_ok=True)
+lock_mod.write_controller_info()
+lock_mod.save_store({{
+    "locked": True,
+    "profiles": {{
+        topo: {{
+            "saved_at": "2026-12-20 00:00:00",
+            "displays": {{disp.monitor_id: disp.to_json()}},
+            "icons": {{}},
+            "widgets": {{"pythonw.exe|flipper zero live": [20, 20, 600, 270]}},
+        }}
+    }},
+}})
+app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+cfg = Path(os.environ["APPDATA"]) / "DesktopWidgets" / "SampleFutureWidget" / "config.json"
+client = LayoutLockClient(controller_dir=lock_script.parent, data_dir=lock_dir)
+w = SampleNoteWidget(config_path=cfg, layout_lock=client, register=True)
+reg_errs = validate_widget_registration(w.spec, lock_mod)
+key = w._lock_key()
+assert lock_mod.sync_widget_spot(key, 600, 300, 480, 600, displays=[disp])
+reloaded = lock_mod.load_store()["profiles"][topo]["widgets"]
+print("RESULT_JSON:" + json.dumps({{
+    "reg_errs": reg_errs,
+    "sample_spot": reloaded.get(key),
+    "flipper_spot": reloaded.get("pythonw.exe|flipper zero live"),
+}}))
+w.close()
+"""
+        res = _run_probe(code, self.tmp / "real_lock")
+        self.assertEqual(res["reg_errs"], [])
+        self.assertEqual(res["sample_spot"], [600, 300, 480, 600])
         self.assertEqual(res["flipper_spot"], [20, 20, 600, 270])
 
 

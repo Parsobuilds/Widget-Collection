@@ -21,8 +21,10 @@ from PySide6.QtCore import QPoint  # noqa: E402
 from widget_core.mouse_hook import (  # noqa: E402
     DesktopCardHook,
     MSLLHOOKSTRUCT,
+    VK_LBUTTON,
     WM_LBUTTONDOWN,
     WM_LBUTTONUP,
+    WM_MOUSEMOVE,
     WM_RBUTTONDOWN,
     WM_RBUTTONUP,
 )
@@ -36,19 +38,31 @@ class FakeRect:
 
 
 class FakeUser32:
-    def __init__(self, card_hwnd: int, desktop_root: int, window_at_fn) -> None:
+    def __init__(self, card_hwnd: int, desktop_root: int, window_at_fn, classes: dict[int, str] | None = None) -> None:
         self.card_hwnd = card_hwnd
         self.desktop_root = desktop_root
         self.window_at_fn = window_at_fn
+        self.classes = dict(classes or {})
+        self.left_down = True
         self.next_calls = 0
 
     def WindowFromPoint(self, pt) -> int:
         return int(self.window_at_fn(pt.x, pt.y))
 
     def GetAncestor(self, hwnd: int, _flag: int) -> int:
-        if hwnd in (self.card_hwnd, self.desktop_root):
+        if hwnd in (self.card_hwnd, self.desktop_root) or hwnd in self.classes:
             return self.desktop_root
         return 99999  # foreign window
+
+    def GetClassNameW(self, hwnd: int, buf, _max_len: int) -> int:
+        cls = self.classes.get(hwnd, "")
+        buf.value = cls
+        return len(cls)
+
+    def GetAsyncKeyState(self, vk: int) -> int:
+        if vk == VK_LBUTTON and self.left_down:
+            return -32768
+        return 0
 
     def CallNextHookEx(self, _h, _c, _w, _l) -> int:
         self.next_calls += 1
@@ -62,12 +76,20 @@ class FakePinnedCard(QtWidgets.QWidget):
         self.drag_ok = False
         self.zones: list[tuple[QtCore.QRectF, str]] = []
         self.clicked: list[str] = []
+        self.drag_calls: list[tuple[int, int]] = []
+        self.cancelled = 0
 
     def desktop_hook_allowed(self) -> bool:
         return self.hook_ok
 
     def desktop_drag_allowed(self) -> bool:
         return self.drag_ok
+
+    def drag_to_physical(self, x: int, y: int) -> None:
+        self.drag_calls.append((x, y))
+
+    def cancel_interaction(self) -> None:
+        self.cancelled += 1
 
     def zone_at(self, x: float, y: float):
         for r, name in self.zones:
@@ -171,6 +193,33 @@ class DesktopCardHookTests(unittest.TestCase):
         self.assertEqual(_send(hook, WM_RBUTTONUP, 10, 10), 1)
         QtWidgets.QApplication.processEvents()
         self.assertEqual(opened, [])
+
+    def test_popup_interruption_cancels_drag_and_stops_phantom_movement(self) -> None:
+        card, hook, u32 = self._make_hook()
+        card.drag_ok = True
+        # Start drag inside card, move slightly to arm drag.
+        self.assertEqual(_send(hook, WM_LBUTTONDOWN, 200, 300), 1)
+        _send(hook, WM_MOUSEMOVE, 220, 320)
+        self.assertEqual(len(card.drag_calls), 1)
+        # Popup opens and user releases left button over popup.
+        with mock.patch.object(hook, "_popup_open", return_value=True):
+            u32.left_down = False
+            self.assertEqual(_send(hook, WM_LBUTTONUP, 220, 320), 0)
+        QtWidgets.QApplication.processEvents()
+        self.assertEqual(card.cancelled, 1)
+        # Subsequent mouse moves without button held MUST NOT drag the card.
+        _send(hook, WM_MOUSEMOVE, 800, 1100)
+        self.assertEqual(len(card.drag_calls), 1)
+
+    def test_unrelated_sibling_window_under_desktop_root_rejected(self) -> None:
+        card, hook, u32 = self._make_hook(under_window=77777)
+        u32.classes[77777] = "Qt680QWindowIcon"
+        self.assertFalse(hook._hit(200, 300))
+        # Genuine desktop wallpaper surface class IS accepted.
+        u32.classes[77777] = "WorkerW"
+        self.assertTrue(hook._hit(200, 300))
+        u32.classes[77777] = "SysListView32"
+        self.assertTrue(hook._hit(200, 300))
 
 
 if __name__ == "__main__":

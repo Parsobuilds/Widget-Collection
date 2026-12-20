@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .config import app_data_dir, save_json_config, suite_data_dir
+from .config import app_data_dir, interprocess_file_lock, save_json_config, suite_data_dir
 
 GENERIC_INTERPRETERS = frozenset(
     {"python.exe", "pythonw.exe", "python", "python3", "pwsh.exe", "powershell.exe", "cmd.exe"}
@@ -139,24 +139,26 @@ def register_widget(spec: WidgetSpec, path: str | Path | None = None) -> Path:
     """Validate and atomically add/update ``spec`` in ``widget_registry.json``."""
     validate_widget_spec(spec)
     target = Path(path) if path is not None else registry_file_path()
-    existing = _read_registry_raw(target)
-    kept = [item for item in existing if item.get("widget_id") != spec.widget_id]
-    kept.append(spec.to_dict())
-    payload: dict[str, Any] = {"version": 1, "widgets": kept}
-    save_json_config(target, payload)
+    with interprocess_file_lock(target):
+        existing = _read_registry_raw(target)
+        kept = [item for item in existing if item.get("widget_id") != spec.widget_id]
+        kept.append(spec.to_dict())
+        payload: dict[str, Any] = {"version": 1, "widgets": kept}
+        save_json_config(target, payload)
     return target
 
 
 def unregister_widget(widget_id: str, path: str | Path | None = None) -> bool:
     """Remove ``widget_id`` from ``widget_registry.json``; return True if removed."""
     target = Path(path) if path is not None else registry_file_path()
-    if not target.is_file():
-        return False
-    existing = _read_registry_raw(target)
-    kept = [item for item in existing if item.get("widget_id") != widget_id]
-    if len(kept) == len(existing):
-        return False
-    save_json_config(target, {"version": 1, "widgets": kept})
+    with interprocess_file_lock(target):
+        if not target.is_file():
+            return False
+        existing = _read_registry_raw(target)
+        kept = [item for item in existing if item.get("widget_id") != widget_id]
+        if len(kept) == len(existing):
+            return False
+        save_json_config(target, {"version": 1, "widgets": kept})
     return True
 
 

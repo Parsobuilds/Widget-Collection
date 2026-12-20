@@ -51,7 +51,13 @@ if not getattr(sys, "frozen", False):
         sys.path.insert(0, REPO_ROOT)
 
 from widget_core.config import instance_key, save_json_config
-from widget_core.geometry import EdgeMargins, hit_test_edges, cursor_for_edges, resize_rect_physical
+from widget_core.geometry import (
+    EdgeMargins,
+    cursor_for_edges,
+    hit_test_edges,
+    native_window_rect,
+    resize_rect_physical,
+)
 from widget_core.layout_lock import LayoutLockClient
 from widget_core.menu import MenuActionDef, MenuSpec, build_widget_menu, popup_card_menu
 from widget_core.mouse_hook import DesktopCardHook
@@ -1717,6 +1723,7 @@ PROTECTED_PROCS = {
 }
 MIN_W = 280           # resize limits (logical px); log table needs ~280
 MAX_W = 700
+MAX_H = 1400          # matches desktop_monitor_spec().max_size
 RESIZE_BAND = 12       # grab zone at each window edge (logical px)
 TAB_H = 22             # LIVE / LOG tab strip at the top
 LOG_ROW_H = 17
@@ -1994,7 +2001,7 @@ class MonitorWidget(QtWidgets.QWidget):
         """Resize physical bounds while retaining the opposite edge."""
         x, y, w, height = resize_rect_physical(
             left, top, right, bottom, edges, (MIN_W, self._min_h),
-            (MAX_W, 16777215), self.devicePixelRatio() or 1.0)
+            (MAX_W, max(self._min_h, MAX_H)), self.devicePixelRatio() or 1.0)
         extra = max(0, height - self._min_h)
         if (w, extra, (x, y)) == (self._w, self._extra, self._pos):
             return
@@ -2011,6 +2018,7 @@ class MonitorWidget(QtWidgets.QWidget):
         self._pending_resize = (left, top, right, bottom, edges)
         if not self._resizing:
             self._resizing = True
+            self._begin_edit()
             self._resize_timer.start()
 
     def _apply_pending_resize(self):
@@ -2028,8 +2036,10 @@ class MonitorWidget(QtWidgets.QWidget):
         self.config["w"], self.config["extra_h"] = self._w, self._extra
         self.config["x"], self.config["y"] = self._pos
         save_config(self.config)
-        if not self._edit_active:
-            self.layout_lock.sync_widget_geometry(self._lock_key(), *self._pos, self._w, self._height)
+        if self._edit_active:
+            self._finish_edit(sync=True)
+        else:
+            self._sync_layout_geometry()
         log_line("card resized to %dx%d at %s" % (self._w, self._height, (self._pos,)))
         self._blurred = None
         self.refresh_blur(force=True)
@@ -2749,6 +2759,13 @@ class MonitorWidget(QtWidgets.QWidget):
             return spec.lock_key(proc)
         return spec.lock_key()
 
+    def _sync_layout_geometry(self):
+        try:
+            nx, ny, nw, nh = native_window_rect(self)
+            self.layout_lock.sync_widget_geometry(self._lock_key(), nx, ny, nw, nh)
+        except Exception:
+            pass
+
     def _begin_edit(self):
         if not self._edit_active:
             self.layout_lock.begin_local_edit(self._lock_key())
@@ -2757,10 +2774,27 @@ class MonitorWidget(QtWidgets.QWidget):
     def _finish_edit(self, *, sync=True):
         if self._edit_active:
             key = self._lock_key()
-            if sync:
-                self.layout_lock.sync_widget_geometry(key, *self._pos, self._w, self._height)
-            self.layout_lock.end_local_edit(key)
-            self._edit_active = False
+            try:
+                if sync:
+                    self._sync_layout_geometry()
+            finally:
+                self.layout_lock.end_local_edit(key)
+                self._edit_active = False
+
+    def cancel_interaction(self):
+        was_resizing = bool(self._resizing or self._resize_start is not None)
+        self._resize_timer.stop()
+        self._pending_resize = None
+        self._resizing = False
+        self._resize_start = None
+        self._grab = None
+        self._press = None
+        self._dragged = False
+        if self.mouseGrabber() == self:
+            self.releaseMouse()
+        if was_resizing:
+            self.unsetCursor()
+        self._finish_edit(sync=False)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.RightButton:
@@ -2794,7 +2828,7 @@ class MonitorWidget(QtWidgets.QWidget):
                         qt_edges |= edge
                 handle = self.windowHandle()
                 self.setMinimumSize(MIN_W, self._min_h)
-                self.setMaximumSize(MAX_W, 16777215)
+                self.setMaximumSize(MAX_W, max(self._min_h, MAX_H))
                 self._native_resize = True
                 if handle is not None and handle.startSystemResize(qt_edges):
                     self._resize_start = None
@@ -2890,11 +2924,13 @@ class MonitorWidget(QtWidgets.QWidget):
     def hideEvent(self, event):
         self._native_resize_timer.stop()
         self._finish_native_resize()
-        self._grab = None
-        self._press = None
-        self._resize_start = None
-        self._finish_edit(sync=False)
+        self.cancel_interaction()
         super().hideEvent(event)
+
+    def closeEvent(self, event):
+        self._native_resize_timer.stop()
+        self.cancel_interaction()
+        super().closeEvent(event)
 
     def show_card_menu(self, global_pos=None):
         popup_card_menu(self.context_menu, global_pos)
@@ -3122,6 +3158,7 @@ class MonitorWidget(QtWidgets.QWidget):
 
     def drag_to_physical(self, screen_x, screen_y):
         """Move the pinned card so its top-left is at this physical screen point."""
+        self._begin_edit()
         vx, vy = self.virtual_origin()
         dpr = self.devicePixelRatio()
         vw = user32.GetSystemMetrics(SM_CXVIRTUALSCREEN)
@@ -3137,8 +3174,10 @@ class MonitorWidget(QtWidgets.QWidget):
     def finish_drag(self):
         self.config["x"], self.config["y"] = self._pos
         save_config(self.config)
-        if not self._edit_active:
-            self.layout_lock.sync_widget_geometry(self._lock_key(), *self._pos, self._w, self._height)
+        if self._edit_active:
+            self._finish_edit(sync=True)
+        else:
+            self._sync_layout_geometry()
         log_line("card dragged to %s" % (self._pos,))
         self._blurred = None
         self.refresh_blur(force=True)
@@ -3426,18 +3465,19 @@ def open_rearrange_desktop():
 def set_move_mode(widget, enabled):
     """Move mode: the card is detached from the wallpaper and draggable."""
     widget.config["locked"] = not bool(enabled)
+    save_config(widget.config)
     if not enabled:
-        widget.layout_lock.sync_widget_geometry(widget._lock_key(), *widget._pos, widget._w, widget._height)
-        widget._finish_edit(sync=False)
+        if widget._edit_active:
+            widget._finish_edit(sync=True)
+        else:
+            widget._sync_layout_geometry()
     if IS_LINUX:
-        save_config(widget.config)
         widget.apply_linux_window_flags()
         widget.update()
         return
     if enabled:
         widget.unpin_from_desktop()
     else:
-        save_config(widget.config)
         widget.pin_to_desktop()
     widget.apply_extended_style(int(widget.winId()))
     widget.refresh_blur(force=True)
@@ -3722,7 +3762,8 @@ def main():
     thread.start()
 
     widget.show()
-    widget.pin_to_desktop()
+    if IS_WINDOWS and not move_mode(config):
+        widget.pin_to_desktop()
     if "--settings" in sys.argv:
         # Desktops without a tray: open Settings straight away.
         QTimer.singleShot(400, widget.open_settings)

@@ -109,6 +109,55 @@ class UnifiedMechanicsTests(unittest.TestCase):
                     widget.layout_lock.end_local_edit.assert_called_once_with(expected_key)
                 widget.close()
 
+    def test_pinned_edits_acquire_lease_sync_before_release_and_cancel_on_hide(self):
+        events = []
+        widget = dm.MonitorWidget(dict(dm.DEFAULT_CONFIG, locked=True))
+        self.addCleanup(widget.close)
+        widget.layout_lock = mock.Mock(
+            begin_local_edit=lambda _k: events.append("begin"),
+            sync_widget_geometry=lambda *_a: events.append("sync"),
+            end_local_edit=lambda _k: events.append("end"),
+        )
+        with mock.patch.object(dm, "save_config"):
+            widget.queue_resize(0, 0, 360, 500, "RB")
+            self.assertTrue(widget._edit_active)
+            widget.end_resize()
+        self.assertEqual(events, ["begin", "sync", "end"])
+
+        events.clear()
+        with mock.patch.object(dm, "save_config"), \
+                mock.patch.object(widget, "virtual_origin", return_value=(0, 0)), \
+                mock.patch.object(widget, "place_pinned"), \
+                mock.patch.object(dm.user32, "GetSystemMetrics", return_value=2560):
+            widget.drag_to_physical(120, 140)
+            self.assertTrue(widget._edit_active)
+            widget.finish_drag()
+        self.assertEqual(events, ["begin", "sync", "end"])
+
+        # Hide cancels pending pinned resize timer and releases lease without syncing.
+        events.clear()
+        widget.queue_resize(0, 0, 420, 560, "RB")
+        self.assertTrue(widget._resize_timer.isActive())
+        widget.hideEvent(QtGui.QHideEvent())
+        self.assertFalse(widget._resize_timer.isActive())
+        self.assertFalse(widget._edit_active)
+        self.assertEqual(events, ["begin", "end"])
+
+    def test_max_height_clamped_and_move_mode_persists(self):
+        widget = dm.MonitorWidget(dict(dm.DEFAULT_CONFIG, locked=True))
+        self.addCleanup(widget.close)
+        widget.resize_physical(0, 0, 10000, 10000, "RB")
+        self.assertEqual(widget._w, dm.MAX_W)
+        self.assertEqual(widget._height, dm.MAX_H)
+
+        with mock.patch.object(dm, "save_config") as save_mock, \
+                mock.patch.object(widget, "unpin_from_desktop"), \
+                mock.patch.object(widget, "apply_extended_style"), \
+                mock.patch.object(widget, "refresh_blur"):
+            dm.set_move_mode(widget, True)
+        self.assertFalse(widget.config["locked"])
+        save_mock.assert_called_once_with(widget.config)
+
     def test_unknown_config_keys_survive(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(dm, "CONFIG_PATH", Path(tmp) / "config.json"):
             dm.CONFIG_PATH.write_text(json.dumps({"future_key": {"a": 1}, "feed_path": "abc"}), encoding="utf-8-sig")

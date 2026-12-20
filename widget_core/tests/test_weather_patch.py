@@ -32,11 +32,34 @@ from widget_core.layout_lock import LayoutLockClient  # noqa: E402
 from widget_core.registry import load_registry, weather_summary_spec  # noqa: E402
 
 PATCH_PATH = REPO_ROOT / "docs" / "patches" / "weather_widget_unified.patch"
-ORIG_WEATHER_DIR = Path(r"C:\AI_Work\WidgetCollection\weather_widget")
-LOCK_SCRIPT_CANDIDATES = (
-    Path(r"C:\b\aiwork_lock_unified\_shared\desktop_layout_lock.py"),
-    REPO_ROOT.parent / "_shared" / "desktop_layout_lock.py",
-)
+
+
+def _find_orig_weather_dir() -> Path | None:
+    env_override = os.environ.get("WEATHER_WIDGET_ORIG_DIR", "").strip()
+    candidates: list[Path] = []
+    if env_override:
+        candidates.append(Path(env_override))
+    candidates.append(REPO_ROOT / "weather_widget")
+    try:
+        common = subprocess.check_output(
+            ["git", "-C", str(REPO_ROOT), "rev-parse", "--git-common-dir"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        if common:
+            common_path = Path(common)
+            if not common_path.is_absolute():
+                common_path = (REPO_ROOT / common_path).resolve()
+            candidates.append(common_path.parent / "weather_widget")
+    except (OSError, subprocess.SubprocessError):
+        pass
+    for cand in candidates:
+        if cand.is_dir() and (cand / "weather_widget.py").is_file():
+            return cand
+    return None
+
+
+ORIG_WEATHER_DIR = _find_orig_weather_dir()
 
 _APP = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
 
@@ -54,7 +77,12 @@ def _snapshot_hashes(folder: Path) -> dict[str, str]:
 
 
 def _find_lock_module():
-    for cand in LOCK_SCRIPT_CANDIDATES:
+    env_script = os.environ.get("DESKTOP_LAYOUT_LOCK_SCRIPT", "").strip()
+    candidates: list[Path] = []
+    if env_script:
+        candidates.append(Path(env_script))
+    candidates.append(REPO_ROOT.parent / "_shared" / "desktop_layout_lock.py")
+    for cand in candidates:
         if cand.is_file():
             spec = importlib.util.spec_from_file_location("_test_weather_lock_mod", cand)
             if spec and spec.loader:
@@ -67,8 +95,8 @@ def _find_lock_module():
 
 class WeatherPatchContractTests(unittest.TestCase):
     def setUp(self) -> None:
-        if not ORIG_WEATHER_DIR.is_dir() or not (ORIG_WEATHER_DIR / "weather_widget.py").is_file():
-            self.skipTest(f"Original untracked weather_widget folder not found at {ORIG_WEATHER_DIR}")
+        if ORIG_WEATHER_DIR is None or not ORIG_WEATHER_DIR.is_dir() or not (ORIG_WEATHER_DIR / "weather_widget.py").is_file():
+            self.skipTest("Original untracked weather_widget folder not available in this checkout")
         if not PATCH_PATH.is_file():
             self.fail(f"Patch file missing: {PATCH_PATH}")
 

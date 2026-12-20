@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -9,12 +10,19 @@ from PySide6.QtCore import Qt
 
 from widget_core.config import (
     app_data_dir,
+    get_os_autostart,
     load_json_config,
     read_background_config,
     save_background_config,
     save_json_config,
+    set_os_autostart,
 )
-from widget_core.geometry import CardInteractionController, EdgeMargins, clamp_to_screens
+from widget_core.geometry import (
+    CardInteractionController,
+    EdgeMargins,
+    clamp_to_screens,
+    native_window_rect,
+)
 from widget_core.layout_lock import LayoutLockClient
 from widget_core.menu import MenuActionDef, MenuSpec, build_widget_menu, popup_card_menu
 from widget_core.registry import WidgetSpec, register_widget
@@ -111,7 +119,7 @@ class SampleNoteWidget(QtWidgets.QWidget):
             margins=EdgeMargins(left=12, right=12, top=12, bottom=12, corner_grip=20),
             on_geometry_committed=self._on_geometry_committed,
             layout_lock=self.layout_lock,
-            widget_key_fn=lambda: self.spec.lock_key(),
+            widget_key_fn=self._lock_key,
         )
 
         self.menu_handles = build_widget_menu(
@@ -124,7 +132,7 @@ class SampleNoteWidget(QtWidgets.QWidget):
                 set_opacity_percent=self.set_opacity_percent,
                 on_set_blur=lambda r: save_background_config({"blur_radius": float(r)}),
                 on_reset_bg=lambda: save_background_config({"image_path": ""}),
-                get_autostart=lambda: bool(self.config.get("autostart", False)),
+                get_autostart=self._get_autostart,
                 set_autostart=self._set_autostart,
                 layout_lock=self.layout_lock,
                 on_quit=QtWidgets.QApplication.instance().quit,
@@ -146,18 +154,32 @@ class SampleNoteWidget(QtWidgets.QWidget):
         self.config["h"] = self.height()
         save_json_config(self.config_path, self.config, preserve_disk_unknown=True)
 
-    def _on_geometry_committed(self, x: int, y: int, w: int, h: int) -> None:
+    def _lock_key(self) -> str:
+        proc = Path(sys.executable).name if getattr(sys, "executable", "") else ""
+        if proc.lower() in {p.lower() for p in self.spec.process_names}:
+            return self.spec.lock_key(proc)
+        return self.spec.lock_key()
+
+    def _autostart_command(self) -> str:
+        if getattr(sys, "frozen", False):
+            return f'"{sys.executable}"'
+        return f'"{sys.executable}" "{Path(__file__).resolve()}"'
+
+    def _get_autostart(self) -> bool:
+        return get_os_autostart("DesktopWidgets.SampleFutureWidget")
+
+    def _on_geometry_committed(self, _x: int, _y: int, _w: int, _h: int) -> None:
         self.save_config()
-        self.layout_lock.sync_widget_geometry(self.spec.lock_key(), x, y, w, h)
+        nx, ny, nw, nh = native_window_rect(self)
+        self.layout_lock.sync_widget_geometry(self._lock_key(), nx, ny, nw, nh)
 
     def set_locked(self, locked: bool) -> None:
         self.config["locked"] = bool(locked)
         if locked:
             self.interaction.cancel()
         self.save_config()
-        self.layout_lock.sync_widget_geometry(
-            self.spec.lock_key(), self.x(), self.y(), self.width(), self.height()
-        )
+        nx, ny, nw, nh = native_window_rect(self)
+        self.layout_lock.sync_widget_geometry(self._lock_key(), nx, ny, nw, nh)
         self.update()
 
     def set_opacity_percent(self, percent: int) -> None:
@@ -166,8 +188,10 @@ class SampleNoteWidget(QtWidgets.QWidget):
         self.update()
 
     def _set_autostart(self, enabled: bool) -> None:
-        self.config["autostart"] = bool(enabled)
-        self.save_config()
+        ok = set_os_autostart("DesktopWidgets.SampleFutureWidget", self._autostart_command(), bool(enabled))
+        if ok:
+            self.config["autostart"] = bool(enabled)
+            self.save_config()
 
     def refresh_note(self) -> None:
         self.note_lbl.setText(str(self.config.get("note", "")))
@@ -183,7 +207,7 @@ class SampleNoteWidget(QtWidgets.QWidget):
         )
         behavior = BehaviorLayoutSection(
             locked=bool(self.config.get("locked", False)),
-            autostart=bool(self.config.get("autostart", False)),
+            autostart=self._get_autostart(),
             always_on_top=bool(self.config.get("always_on_top", False)),
             layout_lock=self.layout_lock,
         )
@@ -204,6 +228,9 @@ class SampleNoteWidget(QtWidgets.QWidget):
         if dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted:
             self.config["note"] = dlg._note_edit.text()  # type: ignore[attr-defined]
             vals = dlg.behavior.values() if dlg.behavior else {}
+            if "autostart" in vals:
+                self._set_autostart(bool(vals["autostart"]))
+                vals = {k: v for k, v in vals.items() if k != "autostart"}
             self.config.update(vals)
             bg_upd = dlg.appearance.background_updates() if dlg.appearance else {}
             if bg_upd:

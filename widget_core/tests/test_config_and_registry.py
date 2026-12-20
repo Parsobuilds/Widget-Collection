@@ -199,6 +199,34 @@ class RegistryAndNegativeContractTests(unittest.TestCase):
         self.assertEqual(validate_unknown_key_survival(cfg, w.save_config), [])
         self.assertFalse(w.menu_handles.rearrange.isEnabled())  # controller absent
 
+    def test_concurrent_register_widget_preserves_all_entries(self) -> None:
+        import threading
+
+        reg_path = self.tmp / "DesktopWidgets" / "widget_registry.json"
+        errors: list[Exception] = []
+
+        def worker(idx: int) -> None:
+            try:
+                spec = WidgetSpec(
+                    widget_id=f"concurrent_{idx}",
+                    display_name=f"Concurrent {idx}",
+                    window_title=f"Concurrent Widget {idx}",
+                    process_names=["pythonw.exe", f"Concurrent{idx}.exe"],
+                    config_path=str(self.tmp / "DesktopWidgets" / f"c{idx}.json"),
+                )
+                register_widget(spec, reg_path)
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(12)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        ids = {s.widget_id for s in load_registry(reg_path)}
+        self.assertEqual(ids, {f"concurrent_{i}" for i in range(12)})
+
 
 if __name__ == "__main__":
     unittest.main()
