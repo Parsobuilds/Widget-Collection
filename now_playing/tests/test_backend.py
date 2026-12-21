@@ -63,6 +63,40 @@ class VlcMissingTests(unittest.TestCase):
         self.assertFalse(b.available)
 
 
+class MediaPlayableTests(unittest.TestCase):
+    """Slow parses (timeout/skipped/pending) must not mark good files unreadable."""
+
+    class _Status:
+        done, failed, timeout, skipped, pending = "done", "failed", "timeout", "skipped", "pending"
+
+    class _Media:
+        def __init__(self, status, tracks=None):
+            self._status, self._tracks = status, tracks
+
+        def get_parsed_status(self):
+            return self._status
+
+        def tracks_get(self):
+            return self._tracks
+
+    def _backend(self) -> VlcBackend:
+        with mock.patch.dict(sys.modules, {"vlc": None}):
+            b = VlcBackend()
+        b._vlc = mock.Mock(MediaParsedStatus=self._Status)
+        return b
+
+    def test_only_failed_or_empty_done_rejected(self) -> None:
+        b = self._backend()
+        S, M = self._Status, self._Media
+        self.assertFalse(b._media_playable(M(S.failed), 0))
+        self.assertFalse(b._media_playable(M(S.failed), 5000))
+        self.assertFalse(b._media_playable(M(S.done, None), 0))
+        self.assertTrue(b._media_playable(M(S.done, None), 5000))
+        self.assertTrue(b._media_playable(M(S.done, iter([object()])), 0))
+        for slow in (S.timeout, S.skipped, S.pending):
+            self.assertTrue(b._media_playable(M(slow, None), 0), slow)
+
+
 class LinuxSafetyTests(unittest.TestCase):
     FORBIDDEN = {"vlc", "winreg", "wmi", "pythoncom"}
 

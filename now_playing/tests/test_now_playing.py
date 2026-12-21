@@ -67,7 +67,8 @@ class WidgetCase(unittest.TestCase):
         def _make(volume: int) -> FakeBackend:
             fb = FakeBackend(initial_volume=volume, durations_ms=kw.get("durations", {}),
                              unreadable=kw.get("unreadable"), available=kw.get("available", True),
-                             fail_on_play=kw.get("fail_on_play"))
+                             fail_on_play=kw.get("fail_on_play"), end_on_play=kw.get("end_on_play"),
+                             stall_on_play=kw.get("stall_on_play"))
             self.fakes.append(fb)
             return fb
         return _make
@@ -400,6 +401,50 @@ class PlaybackTests(WidgetCase):
         self.assertFalse(w.has_track())
         self.assertLessEqual(fb.play_calls, len(self.tracks))
         self.assertEqual(w._empty_texts()[0], "Can't play these files")
+
+    def test_instant_zero_length_end_is_skipped_not_relooped(self) -> None:
+        w, fb = self.loaded_widget(end_on_play={self.tracks[0]})
+        w.set_loop_mode("track")
+        w.toggle_play()
+        for _ in range(10):
+            w._poll()
+        self.assertEqual(fb.current_path, self.tracks[1])
+        self.assertTrue(w.playing)
+
+    def test_all_zero_length_tracks_stop_under_loop_folder(self) -> None:
+        w, fb = self.loaded_widget(end_on_play=set(self.tracks))
+        w.set_loop_mode("folder")
+        w.toggle_play()
+        for _ in range(50):
+            w._poll()
+        self.assertFalse(w.playing)
+        self.assertLessEqual(fb.play_calls, len(self.tracks))
+
+    def test_stalled_start_is_skipped_after_timeout(self) -> None:
+        w, fb = self.loaded_widget(stall_on_play={self.tracks[0]})
+        clock = [1000.0]
+        with mock.patch.object(now_playing.time, "monotonic", side_effect=lambda: clock[0]):
+            w.toggle_play()
+            w._poll()
+            self.assertEqual(fb.current_path, self.tracks[0])  # still waiting
+            clock[0] += now_playing.STALL_S + 1
+            w._poll()
+        self.assertEqual(fb.current_path, self.tracks[1])
+        self.assertTrue(fb.is_playing())
+
+    def test_paused_resume_does_not_trip_stall_watchdog(self) -> None:
+        w, fb = self.loaded_widget()
+        clock = [1000.0]
+        with mock.patch.object(now_playing.time, "monotonic", side_effect=lambda: clock[0]):
+            w.toggle_play()
+            w._poll()
+            w.toggle_play()
+            clock[0] += 60
+            w.toggle_play()
+            clock[0] += now_playing.STALL_S + 1
+            w._poll()
+        self.assertEqual(fb.current_path, self.tracks[0])
+        self.assertTrue(w.playing)
 
     def test_buttons_dispatch_from_regions(self) -> None:
         w, fb = self.loaded_widget()

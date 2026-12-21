@@ -79,6 +79,7 @@ MAX_SIZE = (WIN_W, WIN_H)
 POLL_MS = 250
 POSITION_SAVE_MS = 5000
 PREV_RESTART_MS = 3000
+STALL_S = 8.0  # Play pressed but libvlc never reached Playing: treat the file as unplayable
 SEEK_STEP_MS = 10_000
 VOLUME_STEP = 5
 VOLUME_FLASH_S = 1.5
@@ -254,6 +255,8 @@ class NowPlayingWidget(QtWidgets.QWidget):
         self.scanning = False
         self.load_failed = False
         self._error_paths: set[str] = set()
+        self._saw_playing = False
+        self._play_started_at = 0.0
         self._scan_token = 0
         self._scan_signals = _ScanSignals()
         self._scan_signals.finished.connect(self._on_scan_finished)
@@ -747,6 +750,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
             return False
         if not self.backend.load(path):
             return False
+        self._saw_playing = False
         self.track_info = library.read_track_metadata(path)
         try:
             kind, payload = library.resolve_track_art(self.track_info)
@@ -775,7 +779,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
             self.playing = False
             self._save_position()
         else:
-            self.playing = bool(self.backend.play())
+            self.playing = self._start_playback()
         self.update()
 
     def seek_relative(self, delta_ms: int) -> None:
@@ -806,7 +810,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
             return
         self.playing = False
         if was_playing:
-            self.playing = bool(self.backend.play())
+            self.playing = self._start_playback()
         self.update()
 
     def next_track(self) -> None:
@@ -842,7 +846,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
             self.backend.stop()
             self.playing = False
         elif was_playing:
-            self.playing = bool(self.backend.play())
+            self.playing = self._start_playback()
         self.update()
 
     def _on_track_error(self) -> None:
@@ -860,19 +864,37 @@ class NowPlayingWidget(QtWidgets.QWidget):
                 self.track_info = None
                 self._set_empty_art()
         else:
-            self.playing = bool(self.backend.play())
+            self.playing = self._start_playback()
         self.update()
+
+    def _start_playback(self) -> bool:
+        ok = bool(self.backend.play())
+        if ok:
+            self._play_started_at = time.monotonic()
+        return ok
 
     def _poll(self) -> None:
         if not self.has_track():
             return
+        if self.playing and self.backend.is_playing():
+            self._saw_playing = True
+            if self._error_paths:
+                self._error_paths.clear()  # a track is really playing: start a fresh pass
         if self.playing and self.backend.errored():
             self._on_track_error()
             return
-        if self._error_paths and self.playing and self.backend.is_playing():
-            self._error_paths.clear()  # a track is really playing: start a fresh pass
+        if (
+            self.playing
+            and not self._saw_playing
+            and time.monotonic() - self._play_started_at > STALL_S
+        ):
+            self._on_track_error()  # libvlc never started this file
+            return
         if self.playing and self.backend.ended():
-            self._on_track_ended()
+            if not self._saw_playing and self.backend.length() <= 0:
+                self._on_track_error()  # ended at once with no length: not really audio
+            else:
+                self._on_track_ended()
             return
         pos = self.backend.get_time()
         if pos // 1000 != self._last_pos_ms // 1000 or self._seeking:

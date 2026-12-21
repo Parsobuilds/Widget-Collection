@@ -317,17 +317,24 @@ class VlcBackend(PlayerBackend):
             return False
 
     def _media_playable(self, media: Any, duration_ms: int) -> bool:
-        """Reject files libvlc could not parse or that contain no streams (corrupt/renamed)."""
+        """Reject only files libvlc says are broken: parse failed, or parse done with no streams.
+
+        A parse that timed out, was skipped or is still pending (slow disk, network share)
+        counts as playable; if the file really is bad, errored() catches it during playback.
+        """
         status_enum = getattr(self._vlc, "MediaParsedStatus", None)
         failed = getattr(status_enum, "failed", None)
+        done = getattr(status_enum, "done", None)
         get_status = getattr(media, "get_parsed_status", None)
-        if failed is not None and callable(get_status):
+        status = None
+        if callable(get_status):
             try:
-                if get_status() == failed:
-                    return False
+                status = get_status()
             except Exception:
-                pass
-        if duration_ms > 0:
+                status = None
+        if failed is not None and status == failed:
+            return False
+        if duration_ms > 0 or done is None or status != done:
             return True
         tracks_get = getattr(media, "tracks_get", None)
         if not callable(tracks_get):
@@ -557,10 +564,14 @@ class FakeBackend(PlayerBackend):
         default_duration_ms: int = 180000,
         unreadable: set[str] | None = None,
         fail_on_play: set[str] | None = None,
+        end_on_play: set[str] | None = None,
+        stall_on_play: set[str] | None = None,
         initial_volume: int = 80,
     ) -> None:
         self._available: bool = bool(available)
         self.fail_on_play: set[str] = set(fail_on_play) if fail_on_play else set()
+        self.end_on_play: set[str] = set(end_on_play) if end_on_play else set()
+        self.stall_on_play: set[str] = set(stall_on_play) if stall_on_play else set()
         self.is_errored: bool = False
         self._error_message: str = str(error_message)
         self.durations_ms: dict[str, int] = dict(durations_ms) if durations_ms else {}
@@ -610,6 +621,14 @@ class FakeBackend(PlayerBackend):
             self.playing = False
             self.is_errored = True
             return True  # like libvlc: play() is accepted, the error shows up when polled
+        if self.current_path in self.end_on_play:
+            self._duration_ms = 0
+            self.playing = False
+            self.is_ended = True
+            return True
+        if self.current_path in self.stall_on_play:
+            self.playing = False
+            return True
         self.playing = True
         self.is_ended = False
         return True
