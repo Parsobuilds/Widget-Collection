@@ -1022,6 +1022,29 @@ def _goals_manager():
     return GoalsManager(file_path=str(SUITE_GOALS_PATH), backup_path=str(SUITE_GOALS_BAK))
 
 
+@app.get("/api/calendar")
+def calendar_days():
+    # The desktop cache also contains descriptions, locations and account IDs.
+    if not WIDGET_SYNC_TOKEN:
+        return jsonify(error="Set a companion server token before sharing calendar events."), 403
+    try:
+        path = Path(os.environ["APPDATA"]) / "GCalWeekWidget" / "cache.json"
+        cache = json.loads(path.read_text(encoding="utf-8"))
+        today = datetime.date.today()
+        days = {}
+        for offset in range(14):
+            key = (today + datetime.timedelta(days=offset)).isoformat()
+            if key in cache["days"]:
+                days[key] = [
+                    dict(title=e["title"], time="All day" if e["all_day"] else
+                         (e["start"][11:16] if e["start"][:10] == key else "Ongoing"))
+                    for e in cache["days"][key]
+                ]
+        return jsonify(days=days, updated=cache["updated"]), 200, {"Cache-Control": "no-store"}
+    except (OSError, ValueError, KeyError, TypeError):
+        return jsonify(error="Open the desktop calendar to refresh its saved events."), 503
+
+
 @app.route("/api/todo", methods=["GET"])
 def api_get_todo():
     mgr = _todo_manager()

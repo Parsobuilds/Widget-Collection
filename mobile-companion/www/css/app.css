@@ -1938,3 +1938,37 @@ body {
   background: rgba(255, 179, 0, 0.14);
   border: 1px solid rgba(255, 179, 0, 0.32);
 }
+
+.agenda {
+  background: linear-gradient(135deg,#203643ed,#0b101bf5);
+  border: 1px solid #6addef42;
+  border-radius: 22px;
+  padding: 16px 12px;
+}
+.agenda h2 { font-size: 23px; letter-spacing: -.6px; }
+#calDays {
+  display: grid;
+  grid-template-columns: repeat(7,minmax(0,1fr));
+  gap: 5px 2px;
+  margin: 16px 0 22px;
+}
+.agenda button {
+  border: 0;
+  color: #ccdfef;
+  background: #ffffff08;
+  border-radius: 13px;
+  font: 600 13px/18px system-ui;
+  white-space: pre;
+  min-height: 53px;
+  position: relative;
+}
+.agenda button[aria-pressed=true], #calAllow { color: #08232c; background: #61e9f6; }
+.agenda button.busy::after {
+  content: ''; position: absolute; bottom: 4px; left: calc(50% - 2px);
+  width: 4px; height: 4px; border-radius: 50%; background: currentColor;
+}
+#calEvents { margin: 12px 0 20px; color: #ccdfef; overflow-wrap: anywhere; }
+#calEvents p { display: grid; grid-template-columns: 72px 1fr; padding: 14px 0; border-top: 1px solid #ffffff18; color: white; }
+#calEvents b { color: #61e9f6; font-size: 13px; }
+#calSource { color: #adc2d2; }
+#calAllow { width: 100%; }

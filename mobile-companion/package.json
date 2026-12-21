@@ -4,7 +4,7 @@
   "private": true,
   "description": "Portable Mobile Companion & PWA for Desktop Widgets",
   "scripts": {
-    "sync": "cap sync android"
+    "sync": "cap sync android && node install-widget.cjs"
   },
   "dependencies": {
     "@capacitor/android": "^7.6.9",

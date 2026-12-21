@@ -46,7 +46,7 @@ jobs:
         run: |
           npm install
           npx cap add android
-          npx cap sync android
+          npm run sync
           sed -i "s/versionCode [0-9]\+/versionCode ${{ steps.ver.outputs.code }}/" android/app/build.gradle
           sed -i "s/versionName \"[^\"]*\"/versionName \"${{ steps.ver.outputs.version }}\"/" android/app/build.gradle
 
