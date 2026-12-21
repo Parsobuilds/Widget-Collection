@@ -1,0 +1,128 @@
+"""Tests for now_playing.backend. Real libvlc runs only with the dummy audio output at volume 0."""
+
+from __future__ import annotations
+
+import ast
+import shutil
+import sys
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from unittest import mock
+
+WIDGET_DIR = Path(__file__).resolve().parents[1]
+if str(WIDGET_DIR) not in sys.path:
+    sys.path.insert(0, str(WIDGET_DIR))
+
+import backend  # noqa: E402
+from backend import FakeBackend, VlcBackend  # noqa: E402
+
+
+class FakeBackendTests(unittest.TestCase):
+    def test_load_play_seek_end(self) -> None:
+        fb = FakeBackend(durations_ms={"a": 5000})
+        self.assertTrue(fb.load("a"))
+        self.assertFalse(fb.is_playing())
+        self.assertEqual(fb.play_calls, 0)
+        fb.set_time(99_999)
+        self.assertEqual(fb.get_time(), 5000)
+        fb.set_time(-5)
+        self.assertEqual(fb.get_time(), 0)
+        fb.play()
+        fb.advance(6000)
+        self.assertTrue(fb.ended())
+        self.assertFalse(fb.is_playing())
+
+    def test_volume_clamped(self) -> None:
+        fb = FakeBackend()
+        fb.volume = 150
+        self.assertEqual(fb.volume, 100)
+        fb.volume = -3
+        self.assertEqual(fb.volume, 0)
+
+    def test_unreadable_and_unavailable(self) -> None:
+        self.assertFalse(FakeBackend(unreadable={"x"}).load("x"))
+        self.assertFalse(FakeBackend(available=False).load("y"))
+
+
+class VlcMissingTests(unittest.TestCase):
+    def test_missing_vlc_module_reports_unavailable(self) -> None:
+        with mock.patch.dict(sys.modules, {"vlc": None}):
+            b = VlcBackend()
+        self.assertFalse(b.available)
+        self.assertEqual(b.error_message, "VLC not found")
+        self.assertFalse(b.load(__file__))
+        self.assertFalse(b.play())
+        self.assertEqual(b.get_time(), 0)
+        b.release()
+
+    def test_libvlc_load_failure_typeerror_is_caught(self) -> None:
+        with mock.patch.object(backend, "_import_vlc_safely", side_effect=TypeError("no libvlc")):
+            b = VlcBackend()
+        self.assertFalse(b.available)
+
+
+class LinuxSafetyTests(unittest.TestCase):
+    FORBIDDEN = {"vlc", "winreg", "wmi", "pythoncom"}
+
+    def test_no_top_level_platform_imports(self) -> None:
+        for name in ("now_playing.py", "backend.py", "library.py", "art.py"):
+            tree = ast.parse((WIDGET_DIR / name).read_text(encoding="utf-8"))
+            for node in tree.body:
+                mods: list[str] = []
+                if isinstance(node, ast.Import):
+                    mods = [a.name for a in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    mods = [node.module]
+                for mod in mods:
+                    root = mod.split(".")[0]
+                    self.assertNotIn(root, self.FORBIDDEN, f"{name} imports {mod} at top level")
+                    self.assertFalse(root.startswith("win32"), f"{name} imports {mod} at top level")
+
+    def test_never_sets_python_vlc_module_path(self) -> None:
+        for name in ("now_playing.py", "backend.py"):
+            src = (WIDGET_DIR / name).read_text(encoding="utf-8")
+            self.assertNotIn('"PYTHON_VLC_MODULE_PATH"', src)
+            self.assertNotIn("'PYTHON_VLC_MODULE_PATH'", src)
+
+
+def _real_vlc():
+    if sys.platform != "win32":
+        return None
+    try:
+        return backend._import_vlc_safely()
+    except Exception:
+        return None
+
+
+@unittest.skipUnless(_real_vlc() is not None, "libvlc not available (Windows-only check)")
+class RealVlcSilentTests(unittest.TestCase):
+    """Never calls play(): loads a silent wav through the dummy audio output at volume 0."""
+
+    def test_dummy_output_listed_and_silent_wav_has_length(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="np_vlc_"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        wav_path = tmp / "silent_1s.wav"
+        with wave.open(str(wav_path), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(44100)
+            wf.writeframes(b"\x00\x00" * 44100)
+
+        b = VlcBackend(extra_args=("--aout=adummy",), initial_volume=0)
+        self.addCleanup(b.release)
+        self.assertTrue(b.available)
+        outputs = backend.list_audio_outputs(b.vlc_module, b.instance)
+        self.assertTrue({"dummy", "adummy"} & set(outputs), outputs)
+        self.assertEqual(b.volume, 0)
+        with mock.patch.object(b._player, "play", side_effect=AssertionError("play must not be called")):
+            self.assertTrue(b.load(str(wav_path)))
+            self.assertGreater(b.length(), 0)
+            b.set_time(400)
+            self.assertEqual(b.get_time(), 400)  # pending seek reported while not started
+        self.assertFalse(b.is_playing())
+
+
+if __name__ == "__main__":
+    unittest.main()
