@@ -52,10 +52,10 @@ public class AgendaWidget extends AppWidgetProvider {
                     + "\n" + day.get(Calendar.DATE));
                 if (selected.equals(key)) {
                     cell.setInt(R.id.day,"setBackgroundResource",R.drawable.agenda_focus);
-                    cell.setTextColor(R.id.day,0xff08232c);
+                    cell.setTextColor(R.id.day,0xfff59a63);
                     card.setTextViewText(R.id.heading,(n==0 ? "Today  \u00b7  " : "") +
                         new SimpleDateFormat("EEE d MMM",Locale.UK).format(day.getTime()));
-                } else if (n==0) cell.setTextColor(R.id.day,0xff61e9f6);
+                } else if (n==0) cell.setTextColor(R.id.day,0xfff59a63);
                 Intent pick = new Intent(c,AgendaWidget.class).setAction("select")
                     .putExtra("id",id).putExtra("date",key);
                 cell.setOnClickPendingIntent(R.id.day, PendingIntent.getBroadcast(c,id*10+n,pick,FLAGS));

@@ -1,2 +1,2 @@
 <TextView xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/day"
- android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:gravity="center" android:textSize="13sp" android:textColor="#CCDFEF" android:fontFamily="sans-serif-medium"/>
+ android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:gravity="center" android:textSize="13sp" android:textColor="#D0D7E3" android:fontFamily="sans-serif-medium"/>
