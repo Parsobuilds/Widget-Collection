@@ -24,6 +24,7 @@ import datetime
 import hmac
 import ipaddress
 import json
+import math
 import os
 import platform
 import shutil
@@ -1240,38 +1241,94 @@ def api_get_usage():
     })
 
 
+def _parse_bg_float(val: Any, lo: float, hi: float, allow_percent: bool = False) -> float:
+    if isinstance(val, bool) or val is None:
+        raise ValueError("not a number")
+    try:
+        num = float(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("not a number") from exc
+    if not math.isfinite(num):
+        raise ValueError("non-finite number")
+    if allow_percent and num > hi:
+        num /= 100.0
+    return round(max(lo, min(hi, num)), 3)
+
+
+def _normalize_bg_config(raw: dict[str, Any], default_bg: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(default_bg)
+    if raw:
+        cleaned = dict(raw)
+        if "tint_opacity" not in cleaned and "dark_tint" in cleaned:
+            cleaned["tint_opacity"] = cleaned["dark_tint"]
+        cleaned.pop("dark_tint", None)
+        merged.update(cleaned)
+    merged.pop("dark_tint", None)
+    specs = (
+        ("blur_radius", 0.0, 60.0, False),
+        ("tint_opacity", 0.0, 0.95, True),
+        ("brightness", 0.1, 1.5, True),
+        ("saturation", 0.0, 1.5, True),
+    )
+    for key, lo, hi, allow_pct in specs:
+        try:
+            merged[key] = _parse_bg_float(merged.get(key, default_bg[key]), lo, hi, allow_percent=allow_pct)
+        except ValueError:
+            merged[key] = default_bg[key]
+    return merged
+
+
 @app.route("/api/widget-background", methods=["GET", "POST"])
 def api_widget_background():
     default_bg = {
-        "blur_radius": 3.5,
-        "dark_tint": 28,
-        "brightness": 92,
-        "saturation": 95,
         "image_path": "",
+        "blur_radius": 6.0,
+        "tint_opacity": 0.35,
+        "brightness": 0.85,
+        "saturation": 0.90,
+        "fit_mode": "per_widget",
     }
-    if request.method == "GET":
-        if SUITE_BG_CONFIG.is_file():
-            try:
-                data = json.loads(SUITE_BG_CONFIG.read_text(encoding="utf-8"))
-                return jsonify({**default_bg, **(data if isinstance(data, dict) else {})})
-            except Exception:
-                pass
-        return jsonify(default_bg)
-
-    req = request.get_json(silent=True) or {}
-    current = dict(default_bg)
+    loaded: dict[str, Any] = {}
     if SUITE_BG_CONFIG.is_file():
         try:
-            loaded = json.loads(SUITE_BG_CONFIG.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                current.update(loaded)
+            raw = json.loads(SUITE_BG_CONFIG.read_text(encoding="utf-8-sig"))
+            if isinstance(raw, dict):
+                loaded = raw
         except Exception:
             pass
-    for key in ("blur_radius", "dark_tint", "brightness", "saturation"):
+
+    if request.method == "GET":
+        return jsonify(_normalize_bg_config(loaded, default_bg))
+
+    req_raw = request.get_json(silent=True)
+    req = req_raw if isinstance(req_raw, dict) else {}
+    current = _normalize_bg_config(loaded, default_bg)
+
+    if "blur_radius" in req:
+        try:
+            current["blur_radius"] = _parse_bg_float(req["blur_radius"], 0.0, 60.0)
+        except ValueError:
+            return jsonify({"error": "Invalid value for blur_radius"}), 400
+
+    if "tint_opacity" in req or "dark_tint" in req:
+        tint_key = "tint_opacity" if "tint_opacity" in req else "dark_tint"
+        try:
+            current["tint_opacity"] = _parse_bg_float(req[tint_key], 0.0, 0.95, allow_percent=True)
+        except ValueError:
+            return jsonify({"error": f"Invalid value for {tint_key}"}), 400
+
+    for key, lo, hi in (("brightness", 0.1, 1.5), ("saturation", 0.0, 1.5)):
         if key in req:
-            current[key] = req[key]
+            try:
+                current[key] = _parse_bg_float(req[key], lo, hi, allow_percent=True)
+            except ValueError:
+                return jsonify({"error": f"Invalid value for {key}"}), 400
+
+    current.pop("dark_tint", None)
     SUITE_BG_CONFIG.parent.mkdir(parents=True, exist_ok=True)
-    SUITE_BG_CONFIG.write_text(json.dumps(current, indent=2), encoding="utf-8")
+    tmp = SUITE_BG_CONFIG.with_suffix(".tmp")
+    tmp.write_text(json.dumps(current, indent=2), encoding="utf-8")
+    os.replace(tmp, SUITE_BG_CONFIG)
     return jsonify({"success": True, **current})
 
 

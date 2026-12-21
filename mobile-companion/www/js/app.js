@@ -26,11 +26,11 @@ const state = {
 };
 
 const PRESETS = {
-  crisp: { blur_radius: 1.5, dark_tint: 18, brightness: 98, saturation: 102 },
-  subtle: { blur_radius: 3.5, dark_tint: 28, brightness: 92, saturation: 95 },
-  soft: { blur_radius: 7.0, dark_tint: 36, brightness: 88, saturation: 92 },
-  frost: { blur_radius: 14.0, dark_tint: 44, brightness: 86, saturation: 90 },
-  dark: { blur_radius: 6.0, dark_tint: 68, brightness: 76, saturation: 85 },
+  crisp: { blur_radius: 1.5, tint_opacity: 0.18, brightness: 0.98, saturation: 1.02 },
+  subtle: { blur_radius: 3.5, tint_opacity: 0.28, brightness: 0.92, saturation: 0.95 },
+  soft: { blur_radius: 7.0, tint_opacity: 0.36, brightness: 0.88, saturation: 0.92 },
+  frost: { blur_radius: 14.0, tint_opacity: 0.44, brightness: 0.86, saturation: 0.90 },
+  dark: { blur_radius: 6.0, tint_opacity: 0.68, brightness: 0.76, saturation: 0.85 },
 };
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -601,10 +601,37 @@ async function fetchWidgetBackground() {
   try {
     const res = await apiFetch('/api/widget-background');
     const d = await res.json();
-    if (d.blur_radius != null) { document.getElementById('sliderBlur').value = d.blur_radius; updateSliderLabel('valBlur', `${d.blur_radius} px`); }
-    if (d.dark_tint != null) { document.getElementById('sliderTint').value = d.dark_tint; updateSliderLabel('valTint', `${d.dark_tint} %`); }
-    if (d.brightness != null) { document.getElementById('sliderBright').value = d.brightness; updateSliderLabel('valBright', `${d.brightness} %`); }
-    if (d.saturation != null) { document.getElementById('sliderSat').value = d.saturation; updateSliderLabel('valSat', `${d.saturation} %`); }
+    const toPercent = (v) => {
+      const num = Number(v);
+      if (!Number.isFinite(num)) return null;
+      return num <= 1.5 ? Math.round(num * 100) : Math.round(num);
+    };
+    if (d.blur_radius != null) {
+      document.getElementById('sliderBlur').value = d.blur_radius;
+      updateSliderLabel('valBlur', `${d.blur_radius} px`);
+    }
+    const rawTint = d.tint_opacity != null ? d.tint_opacity : d.dark_tint;
+    if (rawTint != null) {
+      const pct = toPercent(rawTint);
+      if (pct != null) {
+        document.getElementById('sliderTint').value = pct;
+        updateSliderLabel('valTint', `${pct} %`);
+      }
+    }
+    if (d.brightness != null) {
+      const pct = toPercent(d.brightness);
+      if (pct != null) {
+        document.getElementById('sliderBright').value = pct;
+        updateSliderLabel('valBright', `${pct} %`);
+      }
+    }
+    if (d.saturation != null) {
+      const pct = toPercent(d.saturation);
+      if (pct != null) {
+        document.getElementById('sliderSat').value = pct;
+        updateSliderLabel('valSat', `${pct} %`);
+      }
+    }
   } catch (e) {}
 }
 
@@ -628,9 +655,9 @@ async function applyPreset(name) {
 async function applyCustomSliders() {
   const payload = {
     blur_radius: parseFloat(document.getElementById('sliderBlur').value),
-    dark_tint: parseInt(document.getElementById('sliderTint').value, 10),
-    brightness: parseInt(document.getElementById('sliderBright').value, 10),
-    saturation: parseInt(document.getElementById('sliderSat').value, 10),
+    tint_opacity: Math.round(parseInt(document.getElementById('sliderTint').value, 10)) / 100,
+    brightness: Math.round(parseInt(document.getElementById('sliderBright').value, 10)) / 100,
+    saturation: Math.round(parseInt(document.getElementById('sliderSat').value, 10)) / 100,
   };
   await apiFetch('/api/widget-background', {
     method: 'POST',

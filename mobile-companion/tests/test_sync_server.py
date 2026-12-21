@@ -173,6 +173,134 @@ class SyncServerTest(unittest.TestCase):
         finally:
             sync_server.SERVER_PORT = original_port
 
+    def test_widget_background_canonical_post_preserves_metadata_and_drops_dark_tint(self) -> None:
+        client = sync_server.app.test_client()
+        with tempfile.TemporaryDirectory() as tmp:
+            bg_path = Path(tmp) / "widget_background.json"
+            bg_path.write_text(
+                json.dumps(
+                    {
+                        "image_path": "wallpaper.png",
+                        "fit_mode": "span_all",
+                        "dark_tint": 40,
+                        "custom_extra": "keep",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch.object(sync_server, "SUITE_BG_CONFIG", bg_path):
+                resp = client.post(
+                    "/api/widget-background",
+                    json={
+                        "blur_radius": 7.0,
+                        "tint_opacity": 0.36,
+                        "brightness": 0.88,
+                        "saturation": 0.92,
+                    },
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(resp.status_code, 200)
+                body = resp.get_json()
+                self.assertTrue(body["success"])
+                self.assertEqual(body["blur_radius"], 7.0)
+                self.assertEqual(body["tint_opacity"], 0.36)
+                self.assertEqual(body["brightness"], 0.88)
+                self.assertEqual(body["saturation"], 0.92)
+                self.assertEqual(body["image_path"], "wallpaper.png")
+                self.assertEqual(body["fit_mode"], "span_all")
+                self.assertNotIn("dark_tint", body)
+
+                saved = json.loads(bg_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved["blur_radius"], 7.0)
+                self.assertEqual(saved["tint_opacity"], 0.36)
+                self.assertEqual(saved["brightness"], 0.88)
+                self.assertEqual(saved["saturation"], 0.92)
+                self.assertEqual(saved["image_path"], "wallpaper.png")
+                self.assertEqual(saved["fit_mode"], "span_all")
+                self.assertEqual(saved["custom_extra"], "keep")
+                self.assertNotIn("dark_tint", saved)
+
+                get_resp = client.get("/api/widget-background", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+                self.assertEqual(get_resp.status_code, 200)
+                get_body = get_resp.get_json()
+                self.assertEqual(get_body["tint_opacity"], 0.36)
+                self.assertNotIn("dark_tint", get_body)
+
+    def test_widget_background_legacy_percent_conversion(self) -> None:
+        client = sync_server.app.test_client()
+        with tempfile.TemporaryDirectory() as tmp:
+            bg_path = Path(tmp) / "widget_background.json"
+            with mock.patch.object(sync_server, "SUITE_BG_CONFIG", bg_path):
+                resp = client.post(
+                    "/api/widget-background",
+                    json={
+                        "blur_radius": 3.5,
+                        "dark_tint": 28,
+                        "brightness": 92,
+                        "saturation": 95,
+                    },
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(resp.status_code, 200)
+                body = resp.get_json()
+                self.assertEqual(body["blur_radius"], 3.5)
+                self.assertEqual(body["tint_opacity"], 0.28)
+                self.assertEqual(body["brightness"], 0.92)
+                self.assertEqual(body["saturation"], 0.95)
+                self.assertNotIn("dark_tint", body)
+
+                saved = json.loads(bg_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved["tint_opacity"], 0.28)
+                self.assertEqual(saved["brightness"], 0.92)
+                self.assertEqual(saved["saturation"], 0.95)
+                self.assertNotIn("dark_tint", saved)
+
+                bg_path.write_text(
+                    json.dumps({"dark_tint": 44, "brightness": 86, "saturation": 90}),
+                    encoding="utf-8",
+                )
+                get_resp = client.get("/api/widget-background", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+                self.assertEqual(get_resp.status_code, 200)
+                get_body = get_resp.get_json()
+                self.assertEqual(get_body["tint_opacity"], 0.44)
+                self.assertEqual(get_body["brightness"], 0.86)
+                self.assertEqual(get_body["saturation"], 0.9)
+                self.assertNotIn("dark_tint", get_body)
+
+    def test_widget_background_invalid_value_returns_400_without_writing(self) -> None:
+        client = sync_server.app.test_client()
+        with tempfile.TemporaryDirectory() as tmp:
+            bg_path = Path(tmp) / "widget_background.json"
+            initial_text = json.dumps(
+                {
+                    "image_path": "keep.png",
+                    "blur_radius": 6.0,
+                    "tint_opacity": 0.35,
+                    "brightness": 0.85,
+                    "saturation": 0.9,
+                    "fit_mode": "per_widget",
+                },
+                indent=2,
+            )
+            bg_path.write_text(initial_text, encoding="utf-8")
+            with mock.patch.object(sync_server, "SUITE_BG_CONFIG", bg_path):
+                resp = client.post(
+                    "/api/widget-background",
+                    json={"brightness": "banana"},
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(resp.status_code, 400)
+                self.assertIn("error", resp.get_json())
+                self.assertEqual(bg_path.read_text(encoding="utf-8"), initial_text)
+
+                resp_bool = client.post(
+                    "/api/widget-background",
+                    json={"tint_opacity": True},
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(resp_bool.status_code, 400)
+                self.assertEqual(bg_path.read_text(encoding="utf-8"), initial_text)
+
     def test_no_hardcoded_private_ips_or_personal_paths(self) -> None:
         """Guardrail: runtime code & web assets must stay 100% generic/portable."""
         # Concrete LAN/Tailscale host IPv4 literals should never appear in runtime code
