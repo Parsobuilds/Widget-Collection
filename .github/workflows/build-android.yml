@@ -133,8 +133,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ steps.ver.outputs.tag }}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/DesktopWidgets-*.apk dist/DesktopWidgets-*.apk.sha256 --clobber
-          else
-            gh release create "$TAG" dist/DesktopWidgets-*.apk dist/DesktopWidgets-*.apk.sha256 --generate-notes
-          fi
+          gh release create "$TAG" --title "Desktop Widgets $TAG" --generate-notes >/dev/null 2>&1 || true
+          gh release upload "$TAG" dist/DesktopWidgets-*.apk dist/DesktopWidgets-*.apk.sha256 --clobber

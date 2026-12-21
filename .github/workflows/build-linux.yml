@@ -9,7 +9,7 @@ on:
     branches: [main]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -34,3 +34,14 @@ jobs:
           name: DesktopWidgets-linux
           path: dist/DesktopWidgets-*-linux-x86_64.tar.gz
           if-no-files-found: error
+      - name: Attach Linux tarball to GitHub Release (on v* tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAR="$(ls -1 dist/DesktopWidgets-*-linux-x86_64.tar.gz | head -n 1)"
+          test -f "$TAR"
+          (cd dist && sha256sum "$(basename "$TAR")" > "$(basename "$TAR").sha256")
+          TAG="${GITHUB_REF_NAME}"
+          gh release create "$TAG" --title "Desktop Widgets $TAG" --generate-notes >/dev/null 2>&1 || true
+          gh release upload "$TAG" dist/DesktopWidgets-*-linux-x86_64.tar.gz dist/DesktopWidgets-*-linux-x86_64.tar.gz.sha256 --clobber
