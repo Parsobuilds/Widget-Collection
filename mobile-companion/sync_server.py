@@ -155,8 +155,21 @@ APP_WEBVIEW_ORIGINS: frozenset[str] = frozenset({
 })
 
 
-def get_network_ips() -> dict[str, Optional[str]]:
+_NETWORK_IPS_TTL = 30.0
+_network_ips_lock = threading.Lock()
+_network_ips_cache: tuple[float, dict[str, Optional[str]]] | None = None
+
+
+def get_network_ips(force: bool = False) -> dict[str, Optional[str]]:
     """Auto-detect this machine's local LAN IP and optional Tailscale IPv4."""
+    global _network_ips_cache
+    if not force:
+        with _network_ips_lock:
+            if _network_ips_cache is not None:
+                ts, cached = _network_ips_cache
+                if time.monotonic() - ts < _NETWORK_IPS_TTL:
+                    return dict(cached)
+
     lan_ip: Optional[str] = None
     tailscale_ip: Optional[str] = None
 
@@ -184,7 +197,10 @@ def get_network_ips() -> dict[str, Optional[str]]:
         except Exception:
             pass
 
-    return {"lan": lan_ip, "tailscale": tailscale_ip}
+    result = {"lan": lan_ip, "tailscale": tailscale_ip}
+    with _network_ips_lock:
+        _network_ips_cache = (time.monotonic(), result)
+    return dict(result)
 
 
 def is_allowed_client_ip(remote_addr: Optional[str]) -> bool:
@@ -900,6 +916,8 @@ def api_remote_monitor(host_id: str):
 
 @app.route("/api/desktop-monitor/kill-process", methods=["POST"])
 def api_kill_process():
+    if not WIDGET_SYNC_TOKEN:
+        return jsonify({"ok": False, "error": "Set a companion server token before terminating processes."}), 403
     req = request.get_json(silent=True) or {}
     name = req.get("name")
     if not name:

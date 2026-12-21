@@ -41,6 +41,20 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "code=${CODE}" >> "$GITHUB_OUTPUT"
 
+      - name: Check Android signing secrets
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_KEYSTORE_PASSWORD" && -n "$ANDROID_KEY_ALIAS" && -n "$ANDROID_KEY_PASSWORD" ]]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Sync Capacitor Android project
         working-directory: mobile-companion
         run: |
@@ -50,15 +64,53 @@ jobs:
           sed -i "s/versionCode [0-9]\+/versionCode ${{ steps.ver.outputs.code }}/" android/app/build.gradle
           sed -i "s/versionName \"[^\"]*\"/versionName \"${{ steps.ver.outputs.version }}\"/" android/app/build.gradle
 
-      - name: Assemble Android APK
+      - name: Assemble signed release APK
+        if: steps.signing.outputs.signed == 'true'
         working-directory: mobile-companion/android
-        run: ./gradlew assembleDebug --no-daemon
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          ./gradlew assembleRelease --no-daemon \
+            -Pandroid.injected.signing.store.file="$RUNNER_TEMP/release.keystore" \
+            -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD"
+
+      - name: Verify signed release APK
+        if: steps.signing.outputs.signed == 'true'
+        run: |
+          APK_SRC="mobile-companion/android/app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK_SRC"
+          APKSIGNER="$(ls -1d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)"
+          test -x "$APKSIGNER"
+          "$APKSIGNER" verify --verbose "$APK_SRC"
+
+      - name: Assemble unsigned debug preview APK
+        if: steps.signing.outputs.signed != 'true'
+        working-directory: mobile-companion/android
+        run: |
+          echo "::warning::Android signing secrets not configured; building an unsigned debug preview APK."
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Clean up release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"
 
       - name: Package APK & SHA-256 checksum
         run: |
           mkdir -p dist
-          APK_OUT="dist/DesktopWidgets-${{ steps.ver.outputs.version }}.apk"
-          cp mobile-companion/android/app/build/outputs/apk/debug/app-debug.apk "$APK_OUT"
+          if [[ "${{ steps.signing.outputs.signed }}" == "true" ]]; then
+            APK_SRC="mobile-companion/android/app/build/outputs/apk/release/app-release.apk"
+            APK_OUT="dist/DesktopWidgets-${{ steps.ver.outputs.version }}.apk"
+          else
+            APK_SRC="mobile-companion/android/app/build/outputs/apk/debug/app-debug.apk"
+            APK_OUT="dist/DesktopWidgets-${{ steps.ver.outputs.version }}-debug-preview.apk"
+          fi
+          cp "$APK_SRC" "$APK_OUT"
           (cd dist && sha256sum "$(basename "$APK_OUT")" > "$(basename "$APK_OUT").sha256")
           ls -lh dist/
 

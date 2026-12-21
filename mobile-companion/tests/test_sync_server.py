@@ -301,6 +301,57 @@ class SyncServerTest(unittest.TestCase):
                 self.assertEqual(resp_bool.status_code, 400)
                 self.assertEqual(bg_path.read_text(encoding="utf-8"), initial_text)
 
+    def test_get_network_ips_caches_tailscale_probe(self) -> None:
+        sync_server._network_ips_cache = None
+        try:
+            with mock.patch.object(sync_server.shutil, "which", return_value="tailscale"), \
+                    mock.patch.object(sync_server.subprocess, "check_output", return_value="100.64.0.10\n") as mock_check:
+                first = sync_server.get_network_ips()
+                second = sync_server.get_network_ips()
+                self.assertEqual(first["tailscale"], "100.64.0.10")
+                self.assertEqual(second["tailscale"], "100.64.0.10")
+                self.assertEqual(mock_check.call_count, 1)
+
+                refreshed = sync_server.get_network_ips(force=True)
+                self.assertEqual(refreshed["tailscale"], "100.64.0.10")
+                self.assertEqual(mock_check.call_count, 2)
+        finally:
+            sync_server._network_ips_cache = None
+
+    def test_kill_process_requires_configured_token(self) -> None:
+        original = sync_server.WIDGET_SYNC_TOKEN
+        client = sync_server.app.test_client()
+        try:
+            sync_server.WIDGET_SYNC_TOKEN = ""
+            with mock.patch.object(sync_server.psutil, "process_iter") as mock_iter:
+                r_no_token = client.post(
+                    "/api/desktop-monitor/kill-process",
+                    json={"name": "notepad.exe"},
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(r_no_token.status_code, 403)
+                self.assertIn("token", (r_no_token.get_json().get("error") or "").lower())
+                mock_iter.assert_not_called()
+
+            sync_server.WIDGET_SYNC_TOKEN = "kill-test-token"
+            r_unauth = client.post(
+                "/api/desktop-monitor/kill-process",
+                json={"name": "notepad.exe"},
+                environ_base={"REMOTE_ADDR": "127.0.0.1"},
+            )
+            self.assertEqual(r_unauth.status_code, 401)
+
+            r_protected = client.post(
+                "/api/desktop-monitor/kill-process",
+                json={"name": "explorer.exe"},
+                headers={"Authorization": "Bearer kill-test-token"},
+                environ_base={"REMOTE_ADDR": "127.0.0.1"},
+            )
+            self.assertEqual(r_protected.status_code, 403)
+            self.assertIn("protected process", (r_protected.get_json().get("error") or "").lower())
+        finally:
+            sync_server.WIDGET_SYNC_TOKEN = original
+
     def test_no_hardcoded_private_ips_or_personal_paths(self) -> None:
         """Guardrail: runtime code & web assets must stay 100% generic/portable."""
         # Concrete LAN/Tailscale host IPv4 literals should never appear in runtime code
