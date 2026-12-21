@@ -1,0 +1,4 @@
+# Now Playing widget dependencies (Windows/desktop VLC playback and metadata).
+# Left out of requirements-build-linux.txt because Linux CI has no libvlc.
+python-vlc==3.0.21203
+mutagen==1.48.1
