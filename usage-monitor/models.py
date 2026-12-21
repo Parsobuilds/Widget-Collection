@@ -299,8 +299,7 @@ HEADER_IDS_BY_KIND = {
     "claude_code": ({"session", "five_hour"}, {"weekly_all", "seven_day"}),
     "codex": ({"primary"}, {"secondary"}),
 }
-# Rows whose id starts with this get their own full-width bar under the header
-# (for example Antigravity's "4 Argon 7-day limit").
+# Rows whose id starts with this get their own full-width bar under the header.
 WINDOW_PREFIX = "window:"
 
 
@@ -359,10 +358,10 @@ def is_header_window_row(row: UsageRow, summary: ProviderSummary) -> bool:
 
 
 def uses_inline_metrics(row: UsageRow) -> bool:
-    # Extra windows (e.g. Antigravity's Argon weekly limit) get a full-width bar.
+    # Extra windows get a full-width bar.
     if row.model_id.startswith(WINDOW_PREFIX):
         return False
-    return row.provider_kind in {"antigravity", "google_ai_studio_t3"}
+    return row.provider_kind == "google_ai_studio_t3"
 
 
 def is_compact_row(row: UsageRow) -> bool:

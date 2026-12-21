@@ -125,25 +125,6 @@ CODEX = {
     "credits": {"has_credits": False, "unlimited": False, "balance": "0"},
 }
 
-ANTIGRAVITY = {
-    "models": {
-        "example-flash-tiered": {
-            "displayName": "Gemini Flash",
-            "quotaInfo": {"remainingFraction": 0.75, "resetTime": "2030-01-01T04:00:00Z"},
-        },
-        "example-sonnet-high": {
-            "displayName": "Claude Sonnet (Thinking)",
-            "quotaInfo": {"remainingFraction": 0.5, "resetTime": "2030-01-01T05:00:00Z"},
-        },
-        "example-used-up": {
-            "displayName": "Example Model (used up)",
-            "quotaInfo": {"resetTime": "2030-01-01T05:00:00Z"},
-        },
-        "example-internal": {"displayName": "Internal helper"},
-    },
-    "defaultAgentModelId": "example-flash-tiered",
-}
-
 NANOGPT = {
     "usd_balance": "12.34567890",
     "nano_balance": "0.5",
@@ -187,7 +168,6 @@ CUSTOM_JSON = {"data": {"used": 12.5, "limit": 50, "balance": 37.5, "items": [{"
 ALL = {
     "claude_code": CLAUDE_CODE,
     "codex": CODEX,
-    "antigravity": ANTIGRAVITY,
     "nanogpt": NANOGPT,
     "openrouter": OPENROUTER,
     "deepseek": DEEPSEEK,

@@ -179,6 +179,9 @@ def _normalise(raw: Any) -> dict[str, Any]:
     for entry in providers:
         if not isinstance(entry, dict) or not entry.get("kind"):
             continue
+        # Retire old quota readers even when an enabled profile is restored.
+        if entry["kind"] == "antigravity":
+            continue
         instance = ProviderInstance.from_dict(entry)
         if not _is_valid_id(instance.instance_id) or instance.instance_id in used_ids:
             instance.instance_id = new_instance_id({"providers": config["providers"]}, used_ids)

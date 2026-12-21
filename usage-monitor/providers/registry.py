@@ -19,7 +19,6 @@ from typing import TYPE_CHECKING, Any
 
 import secrets_store
 from models import UsageRow, hidden_row_ids
-from providers.antigravity import AntigravityKind
 from providers.base import ProviderError, ProviderKind, TestResult, error_row, provider_display_label
 from providers.claude_code import ClaudeCodeKind
 from providers.codex import CodexKind
@@ -38,7 +37,6 @@ if TYPE_CHECKING:
 # Display order of the Add provider list.
 _KINDS: list[ProviderKind] = [
     ClaudeCodeKind(),
-    AntigravityKind(),
     CodexKind(),
     NanoGPTKind(),
     NanoGPTSubscriptionKind(),

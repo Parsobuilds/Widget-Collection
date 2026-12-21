@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import unittest
@@ -23,7 +24,8 @@ from providers.manual_budget import ManualBudgetKind  # noqa: E402
 class CatalogueTests(unittest.TestCase):
     def test_all_kinds_order_and_ids(self) -> None:
         kinds = [k.kind for k in registry.all_kinds()]
-        self.assertEqual(kinds[:3], ["claude_code", "antigravity", "codex"])
+        self.assertEqual(kinds[:2], ["claude_code", "codex"])
+        self.assertNotIn("antigravity", kinds)
         self.assertEqual(len(kinds), len(set(kinds)))
         for required in ("nanogpt", "google_ai_studio_t3", "custom_json", "manual_budget", "modal_budget"):
             self.assertIn(required, kinds)
@@ -45,7 +47,6 @@ class CatalogueTests(unittest.TestCase):
         with TempProfile():
             shown = [k.kind for k in registry.catalogue()]
             self.assertNotIn("google_ai_studio_t3", shown)  # no T3 database in the fake profile
-            self.assertNotIn("antigravity", shown)  # no T3 folder, so no token file can exist
             self.assertIn("claude_code", shown)
             self.assertIn("custom_json", shown)
 
@@ -56,7 +57,7 @@ class CatalogueTests(unittest.TestCase):
             db.write_bytes(b"")
             shown = [k.kind for k in registry.catalogue()]
             self.assertIn("google_ai_studio_t3", shown)
-            self.assertIn("antigravity", shown)
+            self.assertNotIn("antigravity", shown)
 
     def test_broken_is_available_hides_kind(self) -> None:
         with mock.patch.object(ManualBudgetKind, "is_available", side_effect=RuntimeError("boom")):
@@ -145,6 +146,21 @@ class TestInstanceTests(KeyringMixin, unittest.TestCase):
 
 
 class CollectEnabledTests(KeyringMixin, unittest.TestCase):
+    def test_legacy_antigravity_entry_cannot_poll_or_show_cached_rows(self) -> None:
+        with TempProfile() as profile:
+            config = provider_config.default_config()
+            provider_config.add_instance(config, instance("antigravity"))
+            path = profile.root / "config.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            self.assertEqual(provider_config.list_instances(provider_config.load_config(path)), [])
+            cache = mock.Mock()
+            with mock.patch.object(registry, "fetch_instance") as fetch:
+                for force in (False, True):
+                    rows, _, _ = registry.collect_enabled(config, cache=cache, force=force)
+                    self.assertEqual(rows, [])
+                fetch.assert_not_called()
+                cache.fetch_with_fallback.assert_not_called()
+
     def test_no_providers_returns_empty(self) -> None:
         cache = mock.Mock()
         rows, stale, stamp = registry.collect_enabled(provider_config.default_config(), cache=cache)

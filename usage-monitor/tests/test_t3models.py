@@ -22,20 +22,20 @@ MANIFEST = {"manifest": {"providers": {
         {"slug": "claude-small", "name": "Claude Small", "status": "current"},
         {"slug": "claude-old", "name": "Claude Old", "status": "legacy"},
     ]},
-    "antigravity": {"models": [{"slug": "gpt-a", "name": "GPT A", "status": "current"},
+    "google_ai_studio": {"models": [{"slug": "gpt-a", "name": "GPT A", "status": "current"},
                          {"slug": "gpt-b", "name": "GPT B", "status": "current"}]},
     "codex": {"models": [{"slug": "gpt-6.1-terra", "name": "Terra", "status": "current"},
                          {"slug": "old", "name": "Old", "status": "legacy"}]},
 }}}
 SETTINGS = {
     "providerInstances": {
-        "antigravity": {"driver": "antigravity"},
+        "google_ai_studio": {"driver": "google_ai_studio"},
         "claudeAgent_minimax": {"driver": "claudeAgent", "displayName": "MiniMax", "config": {
             "customModels": [{"slug": "MiniMax-M3", "name": "MiniMax M3"},
                              {"slug": "MiniMax-Fast", "name": "MiniMax Fast"}]}},
     },
     "providerModelPreferences": {
-        "antigravity": {"hiddenModels": ["gpt-a"]},
+        "google_ai_studio": {"hiddenModels": ["gpt-a"]},
         "claudeAgent_minimax": {"hiddenModels": ["claude-big", "claude-small"],
                                 "modelOrder": ["MiniMax-Fast"]},
     },
@@ -61,7 +61,7 @@ class T3ModelsTests(unittest.TestCase):
                          [("claude-big", "Claude Big"), ("claude-small", "Claude Small")])
 
     def test_hidden_models_are_left_out(self) -> None:
-        self.assertEqual(models_for(instance("antigravity"), self.root), [("gpt-b", "GPT B")])
+        self.assertEqual(models_for(instance("google_ai_studio_t3"), self.root), [("gpt-b", "GPT B")])
 
     def test_codex_mapping_does_not_depend_on_account_email(self) -> None:
         self.assertEqual(models_for(instance("codex", "person@example.com"), self.root),
