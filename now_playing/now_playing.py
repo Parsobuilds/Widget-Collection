@@ -253,6 +253,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
         self.playing = False
         self.scanning = False
         self.load_failed = False
+        self._error_paths: set[str] = set()
         self._scan_token = 0
         self._scan_signals = _ScanSignals()
         self._scan_signals.finished.connect(self._on_scan_finished)
@@ -350,6 +351,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
             parent=self,
         )
         self.context_menu = self.menu_handles.menu
+        self._install_volume_slider()
         self.menu_handles.sync()
 
         self._compute_regions()
@@ -446,6 +448,63 @@ class NowPlayingWidget(QtWidgets.QWidget):
         self._apply_opacity()
         self.save_config()
 
+    def _install_volume_slider(self) -> None:
+        """Add a 'Volume' slider row to the menu, just above Settings...
+
+        The QWidgetAction has no text, so widget_core's canonical label order is unchanged.
+        """
+        row = QtWidgets.QWidget()
+        row.setObjectName("volumeRow")
+        lay = QtWidgets.QHBoxLayout(row)
+        lay.setContentsMargins(12, 4, 12, 4)
+        lay.setSpacing(8)
+        name = QtWidgets.QLabel("Volume")
+        slider = QtWidgets.QSlider(Qt.Orientation.Horizontal)
+        slider.setRange(0, 100)
+        slider.setSingleStep(VOLUME_STEP)
+        slider.setPageStep(10)
+        slider.setFixedWidth(120)
+        slider.setToolTip("Playback volume")
+        value = QtWidgets.QLabel()
+        value.setFixedWidth(34)
+        value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        row.setStyleSheet(
+            "QWidget#volumeRow { background: transparent; }"
+            "QLabel { color: #F4F7FB; background: transparent; }"
+            "QSlider::groove:horizontal { height: 4px; background: #1E2331; border-radius: 2px; }"
+            "QSlider::sub-page:horizontal { background: #E0662B; border-radius: 2px; }"
+            "QSlider::handle:horizontal { background: #F08048; border: 1px solid #101218;"
+            " width: 12px; margin: -5px 0; border-radius: 6px; }"
+        )
+        lay.addWidget(name)
+        lay.addWidget(slider, 1)
+        lay.addWidget(value)
+
+        def _sync() -> None:
+            vol = int(self.config.get("volume", 80))
+            slider.blockSignals(True)
+            slider.setValue(vol)
+            slider.blockSignals(False)
+            value.setText(f"{vol}%")
+
+        def _changed(v: int) -> None:
+            self.set_volume(v)
+            value.setText(f"{int(self.config.get('volume', 80))}%")
+
+        slider.valueChanged.connect(_changed)
+        self.context_menu.aboutToShow.connect(_sync)
+        _sync()
+        action = QtWidgets.QWidgetAction(self.context_menu)
+        action.setDefaultWidget(row)
+        anchor = self.menu_handles.settings
+        if anchor is not None:
+            self.context_menu.insertAction(anchor, action)
+            self.context_menu.insertSeparator(action)
+        else:
+            self.context_menu.addAction(action)
+        self.volume_action = action
+        self.volume_slider = slider
+
     def set_shuffle(self, enabled: bool) -> None:
         self.config["shuffle"] = bool(enabled)
         self.playlist.set_shuffle(bool(enabled))
@@ -504,6 +563,19 @@ class NowPlayingWidget(QtWidgets.QWidget):
         )
         form.addRow("Music folder", folder_row)
         form.addRow("Default folder", default_row)
+        vol_row = QtWidgets.QWidget()
+        vol_lay = QtWidgets.QHBoxLayout(vol_row)
+        vol_lay.setContentsMargins(0, 0, 0, 0)
+        vol_slider = QtWidgets.QSlider(Qt.Orientation.Horizontal)
+        vol_slider.setRange(0, 100)
+        vol_slider.setSingleStep(VOLUME_STEP)
+        vol_slider.setValue(int(self.config.get("volume", 80)))
+        vol_label = QtWidgets.QLabel(f"{vol_slider.value()}%")
+        vol_label.setFixedWidth(40)
+        vol_slider.valueChanged.connect(lambda v: vol_label.setText(f"{v}%"))
+        vol_lay.addWidget(vol_slider, 1)
+        vol_lay.addWidget(vol_label)
+        form.addRow("Volume", vol_row)
         status = QtWidgets.QLabel(
             "VLC ready" if self.backend.available else (self.backend.error_message or "VLC not found")
         )
@@ -529,6 +601,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
         )
         dlg._folder_edit = folder_edit  # type: ignore[attr-defined]
         dlg._default_edit = default_edit  # type: ignore[attr-defined]
+        dlg._volume_slider = vol_slider  # type: ignore[attr-defined]
         return dlg
 
     def open_settings(self) -> None:
@@ -537,6 +610,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
             return
         new_folder = dlg._folder_edit.text().strip()  # type: ignore[attr-defined]
         self.config["default_folder"] = dlg._default_edit.text().strip()  # type: ignore[attr-defined]
+        self.set_volume(dlg._volume_slider.value())  # type: ignore[attr-defined]
         vals = dlg.behavior.values() if dlg.behavior else {}
         if "autostart" in vals:
             self._set_autostart(bool(vals["autostart"]))
@@ -615,6 +689,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
         token = self._scan_token
         self.scanning = True
         self.load_failed = False
+        self._error_paths.clear()
         self.track_info = None
         self.update()
 
@@ -749,7 +824,10 @@ class NowPlayingWidget(QtWidgets.QWidget):
         self._step(-1)
 
     def change_volume(self, steps: int) -> None:
-        vol = clamp_volume(int(self.config.get("volume", 80)) + steps * VOLUME_STEP)
+        self.set_volume(int(self.config.get("volume", 80)) + steps * VOLUME_STEP)
+
+    def set_volume(self, value: int) -> None:
+        vol = clamp_volume(value)
         self.config["volume"] = vol
         self.backend.volume = vol
         self._volume_flash_until = time.monotonic() + VOLUME_FLASH_S
@@ -767,9 +845,32 @@ class NowPlayingWidget(QtWidgets.QWidget):
             self.playing = bool(self.backend.play())
         self.update()
 
+    def _on_track_error(self) -> None:
+        """The playing file failed inside libvlc: skip it, at most one pass over the folder."""
+        current = self.playlist.current_track()
+        if current:
+            self._error_paths.add(current)
+        bad = self._error_paths
+        moved = self.playlist.advance_skipping_unreadable(lambda p: p not in bad and self._load_track(p))
+        if moved is None:
+            self.backend.stop()
+            self.playing = False
+            if len(bad) >= len(self.playlist.tracks):
+                self.load_failed = True
+                self.track_info = None
+                self._set_empty_art()
+        else:
+            self.playing = bool(self.backend.play())
+        self.update()
+
     def _poll(self) -> None:
         if not self.has_track():
             return
+        if self.playing and self.backend.errored():
+            self._on_track_error()
+            return
+        if self._error_paths and self.playing and self.backend.is_playing():
+            self._error_paths.clear()  # a track is really playing: start a fresh pass
         if self.playing and self.backend.ended():
             self._on_track_ended()
             return
@@ -1288,6 +1389,12 @@ class NowPlayingWidget(QtWidgets.QWidget):
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
         self.shutdown()
         super().closeEvent(event)
+        # main() disables quit-on-last-window (so closing a folder dialog cannot quit),
+        # so closing the card itself must end the process and free the single-instance lock.
+        if getattr(self, "quit_on_close", False):
+            app = QtWidgets.QApplication.instance()
+            if app is not None:
+                app.quit()
 
 
 def _dummy_audio_backend(volume: int) -> PlayerBackend:
@@ -1352,6 +1459,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     app.setQuitOnLastWindowClosed(False)
     w = NowPlayingWidget(register=True)
+    w.quit_on_close = True
     w.show()
     app._instance_server = server  # type: ignore[attr-defined]
     app.aboutToQuit.connect(w.shutdown)

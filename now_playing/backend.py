@@ -72,6 +72,10 @@ class PlayerBackend(ABC):
     def ended(self) -> bool:
         """Return True if playback has reached the end of the track."""
 
+    def errored(self) -> bool:
+        """Return True if the loaded track failed during playback (unplayable file)."""
+        return False
+
     @abstractmethod
     def release(self) -> None:
         """Release underlying resources cleanly."""
@@ -287,6 +291,13 @@ class VlcBackend(PlayerBackend):
             media = self._instance.media_new_path(str(path))
             if media is None:
                 return False
+            duration = self._parse_media_duration(media)
+            if not self._media_playable(media, duration):
+                try:
+                    media.release()
+                except Exception:
+                    pass
+                return False
             self._player.set_media(media)
             old_media = self._media
             self._media = media
@@ -295,7 +306,7 @@ class VlcBackend(PlayerBackend):
                     old_media.release()
                 except Exception:
                     pass
-            self._duration_ms = self._parse_media_duration(media)
+            self._duration_ms = duration
             self._pending_seek_ms = None
             self._display_ms = None
             self._start_option_set = False
@@ -305,6 +316,27 @@ class VlcBackend(PlayerBackend):
         except Exception:
             return False
 
+    def _media_playable(self, media: Any, duration_ms: int) -> bool:
+        """Reject files libvlc could not parse or that contain no streams (corrupt/renamed)."""
+        status_enum = getattr(self._vlc, "MediaParsedStatus", None)
+        failed = getattr(status_enum, "failed", None)
+        get_status = getattr(media, "get_parsed_status", None)
+        if failed is not None and callable(get_status):
+            try:
+                if get_status() == failed:
+                    return False
+            except Exception:
+                pass
+        if duration_ms > 0:
+            return True
+        tracks_get = getattr(media, "tracks_get", None)
+        if not callable(tracks_get):
+            return True
+        try:
+            return any(True for _ in (tracks_get() or ()))
+        except Exception:
+            return True
+
     def _state_name(self) -> str:
         if self._player is None or self._vlc is None:
             return ""
@@ -312,7 +344,7 @@ class VlcBackend(PlayerBackend):
             state = self._player.get_state()
         except Exception:
             return ""
-        for name in ("Playing", "Paused", "Opening", "Buffering", "Ended", "Stopped", "Error"):
+        for name in ("Playing", "Paused", "Opening", "Buffering", "Ended", "Stopped", "Error", "NothingSpecial"):
             if state == getattr(self._vlc.State, name, object()):
                 return name
         return ""
@@ -320,6 +352,22 @@ class VlcBackend(PlayerBackend):
     def _input_active(self) -> bool:
         """True when libvlc has an open input that accepts set_time (playing or paused)."""
         return self._state_name() in ("Playing", "Paused")
+
+    def _no_input(self) -> bool:
+        """True when play() will open a fresh input (so a start-time option applies)."""
+        return self._state_name() in ("", "NothingSpecial", "Stopped", "Ended", "Error")
+
+    def _apply_pending_seek(self) -> None:
+        """Apply a seek requested while libvlc was opening/buffering, once the input is live."""
+        if self._pending_seek_ms is None or self._player is None or not self._input_active():
+            return
+        target = self._pending_seek_ms
+        try:
+            self._player.set_time(target)
+        except Exception:
+            return
+        self._pending_seek_ms = None
+        self._display_ms = target
 
     def play(self) -> bool:
         if not self._available or not self._loaded or self._player is None:
@@ -329,7 +377,7 @@ class VlcBackend(PlayerBackend):
                 # An ended input cannot resume; rewind by stopping first.
                 self._player.stop()
             self._ended = False
-            if self._pending_seek_ms is not None and self._media is not None and not self._input_active():
+            if self._pending_seek_ms is not None and self._media is not None and self._no_input():
                 # libvlc ignores set_time before the input opens (and python-vlc's
                 # set_time returns None, not a status), so start at the target instead.
                 start_s = self._pending_seek_ms / 1000.0
@@ -337,7 +385,7 @@ class VlcBackend(PlayerBackend):
                 self._start_option_set = True
                 self._display_ms = self._pending_seek_ms
                 self._pending_seek_ms = None
-            elif self._start_option_set and self._media is not None and not self._input_active():
+            elif self._start_option_set and self._media is not None and self._no_input():
                 # Media options persist; restart from 0 instead of an old start-time.
                 self._media.add_option("start-time=0")
                 self._start_option_set = False
@@ -392,6 +440,7 @@ class VlcBackend(PlayerBackend):
         self._display_ms = None
 
     def get_time(self) -> int:
+        self._apply_pending_seek()
         if self._pending_seek_ms is not None:
             return self._pending_seek_ms
         if not self._available or self._player is None:
@@ -441,7 +490,15 @@ class VlcBackend(PlayerBackend):
     def is_playing(self) -> bool:
         if not self._available or self._player is None or self._vlc is None:
             return False
-        return self._state_name() == "Playing"
+        playing = self._state_name() == "Playing"
+        if playing:
+            self._apply_pending_seek()
+        return playing
+
+    def errored(self) -> bool:
+        if not self._available or self._player is None or self._vlc is None:
+            return False
+        return self._state_name() == "Error"
 
     def ended(self) -> bool:
         if self._ended:
@@ -499,9 +556,12 @@ class FakeBackend(PlayerBackend):
         durations_ms: dict[str, int] | None = None,
         default_duration_ms: int = 180000,
         unreadable: set[str] | None = None,
+        fail_on_play: set[str] | None = None,
         initial_volume: int = 80,
     ) -> None:
         self._available: bool = bool(available)
+        self.fail_on_play: set[str] = set(fail_on_play) if fail_on_play else set()
+        self.is_errored: bool = False
         self._error_message: str = str(error_message)
         self.durations_ms: dict[str, int] = dict(durations_ms) if durations_ms else {}
         self.default_duration_ms: int = max(0, int(default_duration_ms))
@@ -539,15 +599,23 @@ class FakeBackend(PlayerBackend):
         self.time_ms = 0
         self.playing = False
         self.is_ended = False
+        self.is_errored = False
         return True
 
     def play(self) -> bool:
         if not self._available or self.current_path is None:
             return False
         self.play_calls += 1
+        if self.current_path in self.fail_on_play:
+            self.playing = False
+            self.is_errored = True
+            return True  # like libvlc: play() is accepted, the error shows up when polled
         self.playing = True
         self.is_ended = False
         return True
+
+    def errored(self) -> bool:
+        return self.is_errored
 
     def pause(self) -> None:
         self.pause_calls += 1

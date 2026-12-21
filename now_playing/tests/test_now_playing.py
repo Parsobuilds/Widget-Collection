@@ -66,7 +66,8 @@ class WidgetCase(unittest.TestCase):
     def factory(self, **kw):
         def _make(volume: int) -> FakeBackend:
             fb = FakeBackend(initial_volume=volume, durations_ms=kw.get("durations", {}),
-                             unreadable=kw.get("unreadable"), available=kw.get("available", True))
+                             unreadable=kw.get("unreadable"), available=kw.get("available", True),
+                             fail_on_play=kw.get("fail_on_play"))
             self.fakes.append(fb)
             return fb
         return _make
@@ -191,6 +192,29 @@ class MenuBehaviourTests(WidgetCase):
         self.assertEqual(fb.current_path, self.tracks[0])
         self.assertEqual(fb.play_calls, 0)
         self.assertFalse(w.playing)
+
+    def test_menu_volume_slider_sets_volume_and_keeps_contract(self) -> None:
+        w, fb = self.loaded_widget()
+        actions = w.context_menu.actions()
+        idx = actions.index(w.volume_action)
+        self.assertIs(actions[idx + 1], w.menu_handles.settings)  # sits just above Settings...
+        self.assertEqual(validate_menu_contract(w.context_menu), [])
+        self.assertNotIn("", extract_menu_labels(w.context_menu))
+        w.volume_slider.setValue(65)
+        self.assertEqual((fb.volume, w.config["volume"]), (65, 65))
+        w.change_volume(1)
+        w.context_menu.aboutToShow.emit()
+        self.assertEqual(w.volume_slider.value(), 70)
+
+    def test_settings_volume_slider_applies_on_accept(self) -> None:
+        w, fb = self.loaded_widget()
+        dlg = w.build_settings_dialog()
+        self.addCleanup(dlg.close)
+        dlg._volume_slider.setValue(30)
+        with mock.patch.object(now_playing.NowPlayingWidget, "build_settings_dialog", return_value=dlg), \
+                mock.patch.object(dlg, "exec", return_value=QtWidgets.QDialog.DialogCode.Accepted):
+            w.open_settings()
+        self.assertEqual((fb.volume, w.config["volume"]), (30, 30))
 
     def test_set_current_folder_as_default(self) -> None:
         w, _ = self.loaded_widget()
@@ -354,6 +378,28 @@ class PlaybackTests(WidgetCase):
         self.assertFalse(w2.has_track())
         self.assertTrue(w2.load_failed)
         self.assertEqual(fb2.loaded_paths, [])
+
+    def test_playback_error_skips_to_next_playable_track(self) -> None:
+        w, fb = self.loaded_widget(fail_on_play={self.tracks[0], self.tracks[1]})
+        w.set_loop_mode("track")  # an erroring track must not be re-looped
+        w.toggle_play()
+        for _ in range(10):
+            w._poll()
+        self.assertEqual(fb.current_path, self.tracks[2])
+        self.assertTrue(w.playing)
+        self.assertTrue(fb.is_playing())
+
+    def test_all_tracks_error_stops_after_one_pass(self) -> None:
+        w, fb = self.loaded_widget(fail_on_play=set(self.tracks))
+        w.set_loop_mode("folder")
+        w.toggle_play()
+        for _ in range(50):
+            w._poll()
+        self.assertFalse(w.playing)
+        self.assertTrue(w.load_failed)
+        self.assertFalse(w.has_track())
+        self.assertLessEqual(fb.play_calls, len(self.tracks))
+        self.assertEqual(w._empty_texts()[0], "Can't play these files")
 
     def test_buttons_dispatch_from_regions(self) -> None:
         w, fb = self.loaded_widget()
