@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""Three GUI executables share Qt; the elevated helper has its own runtime."""
+"""The GUI executables share Qt in one folder; the elevated helper has its own runtime."""
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules
@@ -77,11 +77,20 @@ companion, companion_exe = widget(
     BUILD / "monitor_icon.ico",
     extra_pathex=(str(ROOT / "todo-widget" / "app"), str(ROOT / "usage-monitor")),
 )
+# libvlc is not bundled: backend.py loads it from the installed 64-bit VLC.
+playing, playing_exe = widget(
+    "NowPlaying", "now_playing", "now_playing.py",
+    ["art", "backend", "library", "vlc", "widget_core.appearance", "PIL.Image",
+     "PIL.ImageEnhance", "PIL.ImageFilter"]
+    + collect_submodules("mutagen") + WIDGET_CORE_HIDDEN,
+    [], BUILD / "now_playing_icon.ico",
+)
 # Each EXE keeps its own PYZ. COLLECT deduplicates shared binary/data destinations.
 gui = COLLECT(
-    todo_exe, usage_exe, monitor_exe, companion_exe,
+    todo_exe, usage_exe, monitor_exe, companion_exe, playing_exe,
     todo.binaries, todo.datas, usage.binaries, usage.datas,
     monitor.binaries, monitor.datas, companion.binaries, companion.datas,
+    playing.binaries, playing.datas,
     strip=False, upx=False, name="DesktopWidgets",
 )
 

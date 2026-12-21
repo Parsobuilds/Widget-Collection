@@ -41,6 +41,7 @@ Name: "usage"; Description: "Usage Monitor (AI plan limits and cloud budgets)"; 
 Name: "monitor"; Description: "Desktop Monitor (CPU, GPU, RAM and disk card)"; Types: full custom
 Name: "monitor\cputemp"; Description: "CPU temperature sensor (installs elevated helper task and PawnIO driver; asks for administrator approval once)"; Flags: dontinheritcheck
 Name: "companion"; Description: "Mobile Companion Server (access widgets from your phone on Wi-Fi or Tailscale)"; Types: custom; Flags: dontinheritcheck
+Name: "nowplaying"; Description: "Now Playing (local music card; plays through an installed 64-bit VLC)"; Types: full custom
 
 [Tasks]
 Name: "startup"; Description: "Start selected widgets automatically when I sign in"; GroupDescription: "Startup:"; Flags: checkedonce
@@ -50,11 +51,12 @@ Name: "desktopicon"; Description: "Create desktop shortcuts for selected widgets
 Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
-Source: "..\dist\DesktopWidgets\_internal\*"; DestDir: "{app}\_internal"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: todo or usage or monitor or companion
+Source: "..\dist\DesktopWidgets\_internal\*"; DestDir: "{app}\_internal"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: todo or usage or monitor or companion or nowplaying
 Source: "..\dist\DesktopWidgets\TodoWidget.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: todo
 Source: "..\dist\DesktopWidgets\UsageMonitor.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: usage
 Source: "..\dist\DesktopWidgets\DesktopMonitor.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: monitor
 Source: "..\dist\DesktopWidgets\CompanionServer.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: companion
+Source: "..\dist\DesktopWidgets\NowPlaying.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: nowplaying
 Source: "..\dist\CpuTempHelper\*"; DestDir: "{app}\CpuTempHelper"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: monitor\cputemp
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
@@ -64,22 +66,26 @@ Name: "{autoprograms}\To-Do Widget"; Filename: "{app}\TodoWidget.exe"; Component
 Name: "{autoprograms}\Usage Monitor"; Filename: "{app}\UsageMonitor.exe"; Components: usage
 Name: "{autoprograms}\Desktop Monitor"; Filename: "{app}\DesktopMonitor.exe"; Components: monitor
 Name: "{autoprograms}\Mobile Companion Server"; Filename: "{app}\CompanionServer.exe"; Components: companion
+Name: "{autoprograms}\Now Playing"; Filename: "{app}\NowPlaying.exe"; Components: nowplaying
 Name: "{autodesktop}\To-Do Widget"; Filename: "{app}\TodoWidget.exe"; Components: todo; Tasks: desktopicon
 Name: "{autodesktop}\Usage Monitor"; Filename: "{app}\UsageMonitor.exe"; Components: usage; Tasks: desktopicon
 Name: "{autodesktop}\Desktop Monitor"; Filename: "{app}\DesktopMonitor.exe"; Components: monitor; Tasks: desktopicon
 Name: "{autodesktop}\Mobile Companion Server"; Filename: "{app}\CompanionServer.exe"; Components: companion; Tasks: desktopicon
+Name: "{autodesktop}\Now Playing"; Filename: "{app}\NowPlaying.exe"; Components: nowplaying; Tasks: desktopicon
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DesktopWidgets.TodoWidget"; ValueData: """{app}\TodoWidget.exe"""; Flags: uninsdeletevalue; Components: todo; Tasks: startup
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DesktopWidgets.UsageMonitor"; ValueData: """{app}\UsageMonitor.exe"""; Flags: uninsdeletevalue; Components: usage; Tasks: startup
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DesktopWidgets.DesktopMonitor"; ValueData: """{app}\DesktopMonitor.exe"""; Flags: uninsdeletevalue; Components: monitor; Tasks: startup
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DesktopWidgets.CompanionServer"; ValueData: """{app}\CompanionServer.exe"""; Flags: uninsdeletevalue; Components: companion; Tasks: startup
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DesktopWidgets.NowPlaying"; ValueData: """{app}\NowPlaying.exe"""; Flags: uninsdeletevalue; Components: nowplaying; Tasks: startup
 
 [Run]
 Filename: "{app}\TodoWidget.exe"; Description: "Launch To-Do Widget"; Flags: nowait postinstall skipifsilent; Components: todo
 Filename: "{app}\UsageMonitor.exe"; Description: "Launch Usage Monitor"; Flags: nowait postinstall skipifsilent; Components: usage
 Filename: "{app}\DesktopMonitor.exe"; Description: "Launch Desktop Monitor"; Flags: nowait postinstall skipifsilent; Components: monitor
 Filename: "{app}\CompanionServer.exe"; Description: "Launch Mobile Companion Server"; Flags: nowait postinstall skipifsilent; Components: companion
+Filename: "{app}\NowPlaying.exe"; Description: "Launch Now Playing"; Flags: nowait postinstall skipifsilent; Components: nowplaying
 
 [Code]
 var
@@ -90,7 +96,7 @@ var
   ResultCode: Integer;
 begin
   Exec(ExpandConstant('{sys}\taskkill.exe'),
-    '/f /im TodoWidget.exe /im UsageMonitor.exe /im DesktopMonitor.exe /im CompanionServer.exe',
+    '/f /im TodoWidget.exe /im UsageMonitor.exe /im DesktopMonitor.exe /im CompanionServer.exe /im NowPlaying.exe',
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
@@ -141,6 +147,7 @@ begin
     RegDeleteValue(HKCU, RunKey, 'DesktopWidgets.UsageMonitor');
     RegDeleteValue(HKCU, RunKey, 'DesktopWidgets.DesktopMonitor');
     RegDeleteValue(HKCU, RunKey, 'DesktopWidgets.CompanionServer');
+    RegDeleteValue(HKCU, RunKey, 'DesktopWidgets.NowPlaying');
     HelperDir := ExpandConstant('{commonpf64}\DesktopWidgets\CpuTempHelper');
     HelperPath := HelperDir + '\CpuTempHelper.exe';
     if FileExists(HelperPath) then
