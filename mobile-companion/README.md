@@ -10,6 +10,13 @@ Monitor and control your Desktop Widgets from any phone on your local Wi-Fi or T
 - **Widget Background Controls:** Live frosted-glass blur, dark tint, brightness, and saturation sliders.
 - **Optional Multi-Machine Monitoring:** Optionally add Linux servers (over SSH) in `sync_config.json` to get a top host switcher tab with live Linux hardware, Docker containers, and `systemd` service status.
 
+## Calendar
+In the Android APK, open Calendar and allow read access. It uses visible phone calendars, including Google calendars synced to Android. No PC connection is needed for this tab. Long-press the home screen, choose Widgets, then Desktop Widgets > Calendar. Tap a day to select it or the heading to open the two-week view. Resize vertically for more events. Android schedules updates roughly every 30 minutes. Opening Calendar also refreshes the card.
+
+The browser view uses the Windows GCal Week Widget cache instead. Set a server token and enter it in Settings. Only dates in the next fortnight with saved data can be shown. The cache timestamp is for the last desktop fetch, which may cover a different date range. Calendar access is read-only.
+
+For Android builds run `npm run sync` after generating the Android project. This copies the tracked native widget sources and registers the provider.
+
 ## Quick Start (3 steps)
 
 1. **Install dependencies:**

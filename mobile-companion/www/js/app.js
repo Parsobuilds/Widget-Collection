@@ -73,7 +73,8 @@ async function initConnection() {
     state.serverHost = window.location.origin;
   } else {
     state.serverHost = 'http://127.0.0.1:8888';
-    openSettingsModal();
+    if (window.Capacitor?.Plugins?.Agenda) switchScreen('Calendar');
+    else openSettingsModal();
   }
 
   await checkConnection();
@@ -152,19 +153,21 @@ function startPolling() {
 }
 
 function manualRefresh() {
+  if (state.activeScreen === 'Calendar') return loadCalendar();
   refreshCurrentView(false);
 }
 
 function switchScreen(name) {
   state.activeScreen = name;
-  const screens = ['Desktop', 'Todo', 'Usage', 'Controls'];
+  const screens = ['Desktop', 'Todo', 'Calendar', 'Usage', 'Controls'];
   document.querySelectorAll('.app-nav .nav-item').forEach((btn, idx) => {
     btn.classList.toggle('active', screens[idx] === name);
   });
   document.querySelectorAll('.screen-view').forEach(el => el.classList.remove('active'));
   const view = document.getElementById(`screen${name}`);
   if (view) view.classList.add('active');
-  refreshCurrentView(false);
+  if (name === 'Calendar') loadCalendar();
+  else refreshCurrentView(false);
 }
 
 function switchDesktopSubtab(subtab) {
