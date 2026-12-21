@@ -1,14 +1,44 @@
-# Now Playing
+# Now Playing Widget
 
-Scaffolded with `scripts/new_widget.py` on top of `widget_core`.
+VLC-powered local-music desktop card (`468x72` visible card, `480x84` window with `6 px` transparent glow margin) built on `widget_core`.
+
+## Layout & controls
+- **Left (`52x52`):** album art in priority order: embedded picture (ID3 `APIC`, FLAC picture, MP4 `covr`, Ogg/Opus `metadata_block_picture`, ASF `WM/Picture`) -> folder image (`cover.jpg`, `cover.png`, `folder.jpg`, `folder.png`, `front.jpg`) -> deterministic warm generated cover.
+- **Middle:** bold title with ellipsis, muted `artist · album` line (separator hidden when either field is blank; briefly shows `Volume: XX%` on scroll wheel), clickable/draggable progress bar with elapsed and total times.
+- **Right (`160 px`):** `● NOW PLAYING` status indicator (green playing, amber paused, grey idle) with `FOLDER` pill (or `IDLE` + `Choose folder` button when no folder is chosen), and vector-drawn transport controls: `Prev`, `-10s`, `Play/Pause`, `+10s`, `Next`.
+- **Volume:** scroll the mouse wheel over the card in steps of `5` (`0-100`).
+- **Prev:** restarts the track when position is `> 3 s`, otherwise goes to the previous track (wrapping to the last).
+- **Empty & missing-VLC states:** never crashes when the music folder is missing/empty or `libvlc` is unavailable.
+
+## Right-click menu
+Built with `widget_core.menu.build_widget_menu`:
+1. `Shuffle` (checkable)
+2. `Loop: Off`, `Loop: Folder`, `Loop: Track` (mutually exclusive checkable items)
+3. `Choose folder...`, `Play default folder` (loads paused; disabled when no default is set), `Set current folder as default`, `Choose default folder...`
+4. Canonical block: `Settings...`, `Lock Position`, `Move Widget`, `Rearrange Desktop Layout (Ctrl+Alt+L)`, `Global Layout Lock`, `Opacity`, `Background & Blur`, `Start with Windows` / `Start when I sign in`, `Quit`
+
+## Persistence
+Settings are stored in `%APPDATA%\DesktopWidgets\NowPlaying\config.json` (Windows) or `~/.config/DesktopWidgets/NowPlaying/config.json` (Linux) with unknown keys preserved. On launch, folder, track, and position are restored **paused** (never auto-plays). Position is saved every `5 s` and on quit.
+
+## Dependencies (`now_playing/requirements.txt`)
+- `python-vlc==3.0.21203`
+- `mutagen==1.48.1`
+
+Both are omitted from `requirements-build-linux.txt` so Linux CI runs safely without `libvlc` or `mutagen`.
 
 ## Run (`cmd`)
 ```cmd
-python now_playing\now_playing.py
+.build-venv\Scripts\pythonw.exe now_playing\now_playing.py
 ```
 
 ## Run tests (`cmd`)
 ```cmd
 set QT_QPA_PLATFORM=offscreen
-python -m unittest discover -s now_playing\tests -p "test_*.py" -v
+.build-venv\Scripts\python.exe -m unittest discover -s now_playing\tests -p "test_*.py" -v
+```
+
+## Selftest (`cmd`)
+```cmd
+set QT_QPA_PLATFORM=offscreen
+.build-venv\Scripts\python.exe now_playing\now_playing.py --selftest
 ```

@@ -14,6 +14,8 @@ Three frosted-glass widgets bring your tasks, AI usage and computer stats to you
 
 **Desktop Monitor** displays live CPU, GPU, RAM and disk metrics, with **LIVE**, **LOG** and **PROCS** tabs. It supports NVIDIA, AMD, Intel and integrated graphics. An optional CPU temperature sensor helper adds temperature readings when supported. In Settings you can customize the status indicator, drive visibility and background image.
 
+**Now Playing** (`now_playing/`) is a compact `468x72` VLC-powered local-music card showing album art, track metadata, seek bar, and transport controls (`Prev`, `-10s`, `Play/Pause`, `+10s`, `Next`) plus a folder picker and canonical right-click menu. It starts paused and restores your last folder, track, and position; see [`now_playing/README.md`](now_playing/README.md) for dependencies and tests.
+
 ## Mobile Companion (Phone / PWA / Android)
 
 The [`mobile-companion`](mobile-companion/README.md) server and web/PWA app let you view CPU/GPU/RAM/SSD-HDD metrics, To-Do tasks, SMART goals, AI usage quotas, and frosted-glass settings from any phone on your Wi-Fi or Tailscale network — plus optional multi-machine SSH monitoring for Linux servers.
@@ -139,6 +141,7 @@ Type an environment-variable path into File Explorer's address bar to open it.
 | To-Do Widget tasks, goals and settings | `%APPDATA%\DesktopWidgets\TodoWidget` |
 | Usage Monitor provider settings and cache | `%APPDATA%\DesktopWidgets\UsageMonitor` |
 | Desktop Monitor settings and data | `%APPDATA%\DesktopWidgets\DesktopMonitor` |
+| Now Playing settings and playback state | `%APPDATA%\DesktopWidgets\NowPlaying` |
 | Shared background setting | `%APPDATA%\DesktopWidgets\widget_background.json` |
 | Saved Usage Monitor API keys | Windows Credential Manager, service `DesktopWidgets.UsageMonitor` |
 
@@ -149,6 +152,7 @@ On Linux the data is under `~/.config/DesktopWidgets` (or `$XDG_CONFIG_HOME/Desk
 | To-Do Widget tasks, goals and settings | `~/.config/DesktopWidgets/TodoWidget` |
 | Usage Monitor provider settings and cache | `~/.config/DesktopWidgets/UsageMonitor` |
 | Desktop Monitor settings and data | `~/.config/DesktopWidgets/DesktopMonitor` |
+| Now Playing settings and playback state | `~/.config/DesktopWidgets/NowPlaying` |
 | Shared background setting | `~/.config/DesktopWidgets/widget_background.json` |
 | Saved Usage Monitor API keys | Secret Service (GNOME Keyring or KWallet), service `DesktopWidgets.UsageMonitor` |
 | Start when I sign in | `~/.config/autostart/desktopwidgets-<key>.desktop`, where `<key>` is `todo`, `usage` or `desktop` |
