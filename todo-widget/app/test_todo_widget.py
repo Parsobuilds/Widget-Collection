@@ -392,11 +392,7 @@ class SharedBackgroundTests(unittest.TestCase):
     def test_default_locations_live_in_the_sandbox(self) -> None:
         sandbox = os.environ["TODOWIDGET_TEST_SANDBOX"]
         self.assertTrue(glass_theme.WIDGET_BG_CONFIG_PATH.startswith(sandbox))
-        if sys.platform.startswith("linux"):
-            self.assertIsNone(glass_theme.LEGACY_BG_CONFIG_PATH)  # no legacy fallback on Linux
-        else:
-            self.assertTrue(glass_theme.LEGACY_BG_CONFIG_PATH.startswith(sandbox))
-            self.assertNotEqual(glass_theme.WIDGET_BG_CONFIG_PATH, glass_theme.LEGACY_BG_CONFIG_PATH)
+        self.assertIsNone(glass_theme.LEGACY_BG_CONFIG_PATH)
 
 
 class SnapLayoutTests(unittest.TestCase):

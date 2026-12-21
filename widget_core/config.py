@@ -20,7 +20,6 @@ from typing import Any, Iterator
 _HELD_LOCKS = threading.local()
 
 SUITE_DIR_NAME = "DesktopWidgets"
-LEGACY_DIR_NAME = "LegacyWidgets"
 INSTANCE_SUFFIX_ENV = "DESKTOP_WIDGETS_INSTANCE_SUFFIX"
 
 DEFAULT_BG_CONFIG: dict[str, Any] = {
@@ -84,10 +83,8 @@ def shared_background_path() -> Path:
 
 
 def legacy_background_path() -> Path | None:
-    """Read-only legacy background path on Windows (None on Linux)."""
-    if not is_windows():
-        return None
-    return config_root() / LEGACY_DIR_NAME / "widget_background.json"
+    """Optional legacy background path (disabled by default)."""
+    return None
 
 
 def instance_key(base_key: str) -> str:

@@ -9,6 +9,7 @@ BUILD = ROOT / "build"
 
 WIDGET_CORE_HIDDEN = [
     "widget_core",
+    "widget_core.appearance",
     "widget_core.config",
     "widget_core.geometry",
     "widget_core.layout_lock",

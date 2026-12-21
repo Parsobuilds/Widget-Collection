@@ -1,6 +1,6 @@
 # Desktop Widgets
 
-Three frosted-glass widgets bring your tasks, AI usage and computer stats to your Windows 10 or Windows 11 desktop, and to Linux (x86_64, tested on GNOME on Wayland). Choose the widgets you want and make them your own.
+Four frosted-glass desktop widgets — To-Do Widget, Usage Monitor, Desktop Monitor, and Now Playing (Windows) — plus Mobile Companion bring your tasks, AI usage, computer stats, and local music to Windows 10/11 and Linux (x86_64, tested on GNOME on Wayland). Choose the widgets you want and make them your own.
 
 | To-Do Widget | Usage Monitor | Desktop Monitor |
 |:---:|:---:|:---:|
@@ -14,7 +14,7 @@ Three frosted-glass widgets bring your tasks, AI usage and computer stats to you
 
 **Desktop Monitor** displays live CPU, GPU, RAM and disk metrics, with **LIVE**, **LOG** and **PROCS** tabs. It supports NVIDIA, AMD, Intel and integrated graphics. An optional CPU temperature sensor helper adds temperature readings when supported. In Settings you can customize the status indicator, drive visibility and background image.
 
-**Now Playing** (`now_playing/`) is a compact `468x72` VLC-powered local-music card showing album art, track metadata, seek bar, and transport controls (`Prev`, `-10s`, `Play/Pause`, `+10s`, `Next`) plus a folder picker and canonical right-click menu. It starts paused and restores your last folder, track, and position. It wears the same frosted card, tint and rust glow as Desktop Monitor and Usage Monitor (`widget_core/appearance.py`), installs as `NowPlaying.exe` with the others, and plays through an installed 64-bit VLC; see [`now_playing/README.md`](now_playing/README.md) for dependencies and tests.
+**Now Playing** (`now_playing/`, **Windows-only** — not yet packaged for Linux) is a compact `468x72` VLC-powered local-music card showing album art, track metadata, seek bar, and transport controls (`Prev`, `-10s`, `Play/Pause`, `+10s`, `Next`) plus a folder picker and canonical right-click menu. It starts paused and restores your last folder, track, and position. It wears the same frosted card, tint and rust glow as Desktop Monitor and Usage Monitor (`widget_core/appearance.py`), installs as `NowPlaying.exe` on Windows with the others, and plays through an installed 64-bit VLC; see [`now_playing/README.md`](now_playing/README.md) for dependencies and tests.
 
 ## Mobile Companion (Phone / PWA / Android)
 
@@ -118,6 +118,7 @@ If you installed into another folder with `--prefix`, pass the same folder to `u
 - **API keys.** Usage Monitor keeps API keys in the Secret Service, never in `config.json` or in a log. If no key store is running, Settings refuses to save a key.
 - **Desktop Monitor readings.** CPU temperature comes from the kernel's sensors (coretemp, k10temp, zenpower and cpu_thermal are checked), so there is no helper and no administrator approval. The card shows a dash if no sensor is found. GPU readings come from NVIDIA's NVML library when the driver is present, otherwise from basic data in `/sys/class/drm`, otherwise the card shows "No GPU readings".
 - **Fonts and icons.** Linux uses the desktop's default sans font. The gear and tick icons are drawn by the app, so they do not depend on a symbol font.
+- **Now Playing is Windows-only.** Now Playing is currently Windows-only and is not yet packaged for Linux; the Linux package includes To-Do Widget, Usage Monitor, Desktop Monitor, and Mobile Companion.
 
 ## Adding providers in Usage Monitor
 

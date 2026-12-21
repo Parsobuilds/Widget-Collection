@@ -21,11 +21,8 @@ from widget_core.registry import register_widget, todo_widget_spec  # noqa: E402
 
 def _find_lock_dir() -> Path | None:
     env_script = os.environ.get("DESKTOP_LAYOUT_LOCK_SCRIPT", "").strip()
-    candidates: list[Path] = []
     if env_script:
-        candidates.append(Path(env_script))
-    candidates.append(REPO_ROOT.parent / "_shared" / "desktop_layout_lock.py")
-    for cand in candidates:
+        cand = Path(env_script)
         if cand.is_file():
             return cand.parent
     return None
@@ -102,7 +99,7 @@ class LayoutLockIntegrationTests(unittest.TestCase):
     def test_lease_unlock_rearrange_relock_and_restart_persistence(self) -> None:
         lock_dir = _find_lock_dir()
         if lock_dir is None:
-            self.skipTest("desktop_layout_lock.py not found alongside repo")
+            self.skipTest("External desktop_layout_lock.py not configured via DESKTOP_LAYOUT_LOCK_SCRIPT")
         lock_mod = _load_lock_module(lock_dir)
         disp = lock_mod.Display(
             device=r"\\.\DISPLAY1",

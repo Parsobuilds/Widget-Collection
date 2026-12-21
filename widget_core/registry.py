@@ -223,24 +223,3 @@ def desktop_monitor_spec(config_path: str | Path | None = None) -> WidgetSpec:
         supports_autostart=True,
         supports_settings=True,
     )
-
-
-def weather_summary_spec(config_path: str | Path | None = None) -> WidgetSpec:
-    """Canonical spec for the Weather Summary widget (non-pinned)."""
-    cfg = str(config_path or (app_data_dir("WeatherSummary", create=False) / "config.json"))
-    return WidgetSpec(
-        widget_id="weather_summary",
-        display_name="Weather Summary",
-        window_title="Weather Summary",
-        process_names=["pythonw.exe", "python.exe", "WeatherSummary.exe"],
-        config_path=cfg,
-        pinned_restart=False,
-        executable_name="WeatherSummary.exe",
-        min_size=(260, 150),
-        max_size=(700, 600),
-        supports_always_on_top=True,
-        supports_desktop_pin=False,
-        supports_opacity=True,
-        supports_autostart=True,
-        supports_settings=True,
-    )

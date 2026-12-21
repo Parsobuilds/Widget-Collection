@@ -1533,10 +1533,7 @@ def scaled_wallpaper(image, width, height, style, tile):
 
 # Shared with the other desktop widgets: one background for all of them.
 WIDGET_BG_CONFIG_PATH = appdata_root() / PRODUCT_DIR_NAME / "widget_background.json"
-# Older widget versions kept this file here. Read-only fallback, never written.
-# Linux never had an older location, so there is no fallback there.
-LEGACY_BG_CONFIG_PATH = (appdata_root() / "LegacyWidgets" / "widget_background.json"
-                         if IS_WINDOWS else None)
+LEGACY_BG_CONFIG_PATH = None
 
 BG_DEFAULTS = {
     "image_path": "",

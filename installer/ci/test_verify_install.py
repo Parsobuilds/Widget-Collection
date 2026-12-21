@@ -40,6 +40,12 @@ class PathAndCommandTests(unittest.TestCase):
 
 
 class RunValueTests(unittest.TestCase):
+    def test_apps_includes_companion_and_now_playing(self) -> None:
+        self.assertIn("CompanionServer.exe", vi.APPS)
+        self.assertIn("NowPlaying.exe", vi.APPS)
+        self.assertNotIn("CompanionServer.exe", vi.SELFTEST_PNG_APPS)
+        self.assertNotIn("NowPlaying.exe", vi.SELFTEST_PNG_APPS)
+
     def test_all_present(self) -> None:
         fake = {n: "x" for n in vi.RUN_VALUE_NAMES}
         self.assertEqual(vi.present_run_values(fake.get), vi.RUN_VALUE_NAMES)

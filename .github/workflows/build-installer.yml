@@ -3,7 +3,10 @@ name: Build installer
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     tags: ["v*"]
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
@@ -39,7 +42,7 @@ jobs:
           path: dist/DesktopWidgets-Setup-*.exe
           if-no-files-found: error
       - name: Request SignPath signature
-        if: env.HAS_SIGNPATH == 'true'
+        if: env.HAS_SIGNPATH == 'true' && startsWith(github.ref, 'refs/tags/v')
         uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -50,7 +53,7 @@ jobs:
           wait-for-completion: true
           output-artifact-directory: signed
       - name: Upload signed installer
-        if: env.HAS_SIGNPATH == 'true'
+        if: env.HAS_SIGNPATH == 'true' && startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4
         with:
           name: DesktopWidgets-Setup-Signed

@@ -180,16 +180,12 @@ APP_DIR = app_dir()
 STATE_PATH = APP_DIR / "widget_state.json"
 LOG_PATH = APP_DIR / "usage_monitor.log"
 BG_CONFIG_PATH = appdata_root() / "DesktopWidgets" / "widget_background.json"
-# Read-only fallback: the shared background file of earlier widget versions.
-LEGACY_BG_CONFIG_PATH = appdata_root() / "LegacyWidgets" / "widget_background.json"
+LEGACY_BG_CONFIG_PATH: Path | None = None
 
 
 def background_config_path() -> Path:
-    """The shared background file (Windows: or the legacy one when only that exists).
-
-    Linux has no legacy file, so it only ever uses ``widget_background.json``.
-    """
-    if not IS_WINDOWS:
+    """The shared background file (or an explicit legacy fallback when configured)."""
+    if not IS_WINDOWS or LEGACY_BG_CONFIG_PATH is None:
         return BG_CONFIG_PATH
     if BG_CONFIG_PATH.is_file() or not LEGACY_BG_CONFIG_PATH.is_file():
         return BG_CONFIG_PATH
@@ -2603,7 +2599,7 @@ def show_settings(widget: "UsageMonitorWidget", worker: "CollectorWorker"):
 
     bg_data = widget_core.config.read_background_config(
         config_path=BG_CONFIG_PATH,
-        legacy_path=LEGACY_BG_CONFIG_PATH if IS_WINDOWS else None,
+        legacy_path=LEGACY_BG_CONFIG_PATH if (IS_WINDOWS and LEGACY_BG_CONFIG_PATH is not None) else None,
     )
 
     def _on_appearance(bg_updates: dict, opacity_pct: object) -> None:

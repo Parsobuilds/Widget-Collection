@@ -2,7 +2,7 @@
 
 Distinct from each widget's local ``locked`` (click-through / position lock) flag:
 this client talks to ``desktop_layout_lock.py`` (via ``controller.json``,
-``DESKTOP_LAYOUT_LOCK_DIR``, or source-tree sibling fallback) and never falsely
+``DESKTOP_LAYOUT_LOCK_DIR``, or explicit ``controller_dir``) and never falsely
 claims the desktop is globally locked when the controller is absent.
 """
 
@@ -22,7 +22,8 @@ from typing import Any
 from .config import interprocess_file_lock, is_windows
 
 LOCK_DIR_ENV = "DESKTOP_LAYOUT_LOCK_DIR"
-MUTEX_NAME = "Local\\TomDesktopLayoutLock"
+MUTEX_NAME_ENV = "DESKTOP_LAYOUT_LOCK_MUTEX"
+MUTEX_NAME = "Local\\DesktopWidgetsLayoutLock"
 SYNCHRONIZE = 0x00100000
 STILL_ACTIVE = 259
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -84,9 +85,10 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
                 pass
 
 
-def _probe_daemon_mutex() -> bool:
+def _probe_daemon_mutex(mutex_name: str | None = None) -> bool:
     if not is_windows():
         return False
+    target = (str(mutex_name).strip() if mutex_name else "") or os.environ.get(MUTEX_NAME_ENV, "").strip() or MUTEX_NAME
     try:
         from ctypes import wintypes
 
@@ -94,7 +96,7 @@ def _probe_daemon_mutex() -> bool:
         kernel32.OpenMutexW.restype = wintypes.HANDLE
         kernel32.OpenMutexW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        handle = kernel32.OpenMutexW(SYNCHRONIZE, False, MUTEX_NAME)
+        handle = kernel32.OpenMutexW(SYNCHRONIZE, False, target)
         if handle:
             kernel32.CloseHandle(handle)
             return True
@@ -196,15 +198,7 @@ class LayoutLockClient:
         if data_dir is None:
             return None, None, "controller not configured"
 
-        # Source-tree sibling discovery only when a profile or running daemon exists.
-        profile_exists = (data_dir / "profiles.json").is_file()
-        daemon_up = _probe_daemon_mutex()
-        if profile_exists or daemon_up:
-            candidate = Path(__file__).resolve().parents[2] / "_shared" / "desktop_layout_lock.py"
-            if candidate.is_file():
-                return candidate, self._pick_pythonw(None), ""
-
-        if not profile_exists:
+        if not (data_dir / "profiles.json").is_file():
             return None, None, "no controller profile found"
         return None, None, "controller script not found"
 
@@ -242,7 +236,8 @@ class LayoutLockClient:
         script, _py, reason = self._resolve_controller_script()
         profile_path = self._profiles_path()
         profile_exists = bool(profile_path and profile_path.is_file())
-        running = _probe_daemon_mutex()
+        info = self._controller_info()
+        running = _probe_daemon_mutex((info or {}).get("mutex_name"))
 
         if script is None:
             return GlobalLockStatus(

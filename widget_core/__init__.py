@@ -54,7 +54,6 @@ from .registry import (
     unregister_widget,
     usage_monitor_spec,
     validate_widget_spec,
-    weather_summary_spec,
 )
 from .settings_shell import (
     SETTINGS_STYLE,
@@ -106,5 +105,4 @@ __all__ = [
     "unregister_widget",
     "usage_monitor_spec",
     "validate_widget_spec",
-    "weather_summary_spec",
 ]

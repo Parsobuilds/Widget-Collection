@@ -25,3 +25,6 @@ docs/briefs/
 mobile-companion/sync_config.json
 mobile-companion/node_modules/
 mobile-companion/android/
+# Private planning and internal notes
+private-notes/
+.worktrees/

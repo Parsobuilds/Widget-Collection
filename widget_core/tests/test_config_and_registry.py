@@ -24,6 +24,7 @@ from widget_core import (  # noqa: E402
     app_data_dir,
     desktop_monitor_spec,
     instance_key,
+    legacy_background_path,
     load_json_config,
     load_registry,
     merge_save_json,
@@ -35,7 +36,6 @@ from widget_core import (  # noqa: E402
     unregister_widget,
     usage_monitor_spec,
     validate_widget_spec,
-    weather_summary_spec,
 )
 from widget_core.contract import (  # noqa: E402
     validate_menu_contract,
@@ -85,8 +85,9 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(merged, {"a": 2, "keep_me": "yes", "b": 3})
 
     def test_shared_background_merges_without_touching_legacy(self) -> None:
+        self.assertIsNone(legacy_background_path())
         primary = self.tmp / "DesktopWidgets" / "widget_background.json"
-        legacy = self.tmp / "LegacyWidgets" / "widget_background.json"
+        legacy = self.tmp / "legacy_bg" / "widget_background.json"
         legacy.parent.mkdir(parents=True, exist_ok=True)
         orig_legacy = json.dumps({"image_path": "old.png", "blur_radius": 9.0})
         legacy.write_text(orig_legacy, encoding="utf-8")
@@ -128,23 +129,27 @@ class RegistryAndNegativeContractTests(unittest.TestCase):
         todo = todo_widget_spec()
         usage = usage_monitor_spec()
         desktop = desktop_monitor_spec()
-        weather = weather_summary_spec()
-        for spec in (todo, usage, desktop, weather):
+        for spec in (todo, usage, desktop):
             validate_widget_spec(spec)
         self.assertFalse(todo.pinned_restart)
         self.assertFalse(todo.supports_desktop_pin)
         self.assertTrue(usage.pinned_restart)
         self.assertTrue(desktop.pinned_restart)
-        self.assertFalse(weather.pinned_restart)
 
     def test_register_reload_unregister_roundtrip(self) -> None:
         reg_path = self.tmp / "DesktopWidgets" / "widget_registry.json"
-        spec = weather_summary_spec()
+        spec = WidgetSpec(
+            "sample_note",
+            "Sample Note",
+            "Sample Note Widget",
+            ["pythonw.exe", "SampleNote.exe"],
+            "config.json",
+        )
         register_widget(spec, reg_path)
         loaded = load_registry(reg_path)
         self.assertEqual(len(loaded), 1)
-        self.assertEqual(loaded[0].window_title, "Weather Summary")
-        self.assertTrue(unregister_widget("weather_summary", reg_path))
+        self.assertEqual(loaded[0].window_title, "Sample Note Widget")
+        self.assertTrue(unregister_widget("sample_note", reg_path))
         self.assertEqual(load_registry(reg_path), [])
 
     def test_negative_rejects_blank_or_short_title_for_pythonw(self) -> None:

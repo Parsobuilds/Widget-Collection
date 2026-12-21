@@ -42,6 +42,7 @@ class PathTests(unittest.TestCase):
     def test_data_folder(self):
         self.assertEqual(dm.APP_DIR, Path(support.TEMP_APPDATA) / "DesktopWidgets" / "DesktopMonitor")
         self.assertTrue(dm.APP_DIR.is_dir())
+        self.assertIsNone(dm.LEGACY_BG_CONFIG_PATH)
 
     def test_resource_path_frozen(self):
         with mock.patch.object(sys, "_MEIPASS", r"C:\bundle", create=True):

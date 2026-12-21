@@ -332,12 +332,7 @@ def opacity_fraction(raw: object, default: float = DEFAULT_TINT_OPACITY) -> floa
 
 # One background setting shared by every Desktop Widgets app, so they all show the same picture.
 WIDGET_BG_CONFIG_PATH = paths.widget_background_file()
-# Older builds kept the same file in a different folder. It is only ever READ, and only when
-# the new file does not exist yet; every save goes to WIDGET_BG_CONFIG_PATH.
-# Linux has no legacy location, so the fallback is switched off there.
-LEGACY_BG_CONFIG_PATH: Optional[str] = os.path.join(paths.appdata_dir(), "LegacyWidgets", "widget_background.json")
-if paths.is_linux():
-    LEGACY_BG_CONFIG_PATH = None
+LEGACY_BG_CONFIG_PATH: Optional[str] = None
 
 DEFAULT_BG_CONFIG = {
     "image_path": "",          # Empty or missing = fall back to Windows desktop wallpaper

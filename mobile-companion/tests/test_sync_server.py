@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 COMPANION_DIR = Path(__file__).resolve().parent.parent
 if str(COMPANION_DIR) not in sys.path:
@@ -142,6 +146,33 @@ class SyncServerTest(unittest.TestCase):
         finally:
             sync_server.WIDGET_SYNC_TOKEN = original
 
+    def test_read_cpu_temp_reads_helper_format_and_rejects_stale(self) -> None:
+        poller = sync_server.HardwarePoller.__new__(sync_server.HardwarePoller)
+        with tempfile.TemporaryDirectory() as tmp:
+            suite_dir = Path(tmp)
+            temp_file = suite_dir / "DesktopMonitor" / "cpu_temp.json"
+            temp_file.parent.mkdir(parents=True, exist_ok=True)
+            temp_file.write_text(
+                json.dumps({"cpu_temp": 54.3, "sensor": "CPU Package", "time": time.time()}),
+                encoding="utf-8",
+            )
+            with mock.patch.object(sync_server.sys, "platform", "win32"), \
+                    mock.patch.object(sync_server, "SUITE_DATA_DIR", suite_dir):
+                self.assertEqual(poller._read_cpu_temp(), 54.3)
+                temp_file.write_text(
+                    json.dumps({"cpu_temp": 54.3, "sensor": "CPU Package", "time": time.time() - 60}),
+                    encoding="utf-8",
+                )
+                self.assertIsNone(poller._read_cpu_temp())
+
+    def test_is_allowed_origin_matches_updated_server_port(self) -> None:
+        original_port = sync_server.SERVER_PORT
+        sync_server.SERVER_PORT = 9123
+        try:
+            self.assertTrue(sync_server.is_allowed_origin("http://127.0.0.1:9123"))
+        finally:
+            sync_server.SERVER_PORT = original_port
+
     def test_no_hardcoded_private_ips_or_personal_paths(self) -> None:
         """Guardrail: runtime code & web assets must stay 100% generic/portable."""
         # Concrete LAN/Tailscale host IPv4 literals should never appear in runtime code
@@ -150,9 +181,13 @@ class SyncServerTest(unittest.TestCase):
             r"\b(?:192\.168\.\d+\.\d+|100\.(?:6[4-9]|[7-9]\d|1[0-1]\d|12[0-7])\.\d+\.\d+)(?!/\d)"
         )
         dev_path_pattern = re.compile(r"[A-Za-z]:\\\\Users\\\\|[A-Za-z]:\\\\AI_Work", re.IGNORECASE)
-        allowed_example_files = {"sync_config.example.json", "test_sync_server.py"}
+        allowed_example_files = {"sync_config.example.json", "sync_config.json", "test_sync_server.py"}
+        ignored_dirs = {"android", "node_modules", "__pycache__"}
 
         for path in COMPANION_DIR.rglob("*"):
+            rel_parts = path.relative_to(COMPANION_DIR).parts
+            if any(part in ignored_dirs for part in rel_parts):
+                continue
             if not path.is_file() or path.name in allowed_example_files:
                 continue
             if path.suffix.lower() not in (".py", ".js", ".html", ".css", ".json", ".md", ".txt"):

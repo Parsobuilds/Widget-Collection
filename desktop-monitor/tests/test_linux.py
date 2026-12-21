@@ -274,8 +274,7 @@ class LinuxPathTests(unittest.TestCase):
                 self.assertEqual(dm.lock_file_path(), dm.APP_DIR / "desktopwidgets-desktop.lock")
 
     def test_no_shared_background_legacy_fallback_on_linux(self):
-        if ON_LINUX:
-            self.assertIsNone(dm.LEGACY_BG_CONFIG_PATH)
+        self.assertIsNone(dm.LEGACY_BG_CONFIG_PATH)
         self.assertEqual(dm.WIDGET_BG_CONFIG_PATH.name, "widget_background.json")
         self.assertEqual(dm.WIDGET_BG_CONFIG_PATH.parent.name, "DesktopWidgets")
 

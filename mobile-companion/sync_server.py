@@ -419,8 +419,13 @@ class HardwarePoller(threading.Thread):
             if temp_file.is_file():
                 try:
                     data = json.loads(temp_file.read_text(encoding="utf-8"))
-                    if time.time() - float(data.get("ts") or 0) < 30:
-                        val = data.get("temp_c")
+                    ts = data.get("time")
+                    if ts is None:
+                        ts = data.get("ts")
+                    if time.time() - float(ts or 0) < 30:
+                        val = data.get("cpu_temp")
+                        if val is None:
+                            val = data.get("temp_c")
                         if val is not None:
                             return round(float(val), 1)
                 except Exception:
@@ -1347,11 +1352,13 @@ def run_selftest() -> int:
 
 
 def main() -> int:
+    global SERVER_PORT
     parser = argparse.ArgumentParser(description="Desktop Widgets Mobile Companion Sync Server")
     parser.add_argument("--host", default="0.0.0.0", help="Bind address (default: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=SERVER_PORT, help="Listen port (default: 8888)")
     parser.add_argument("--selftest", action="store_true", help="Run a non-blocking self-check and exit.")
     args = parser.parse_args()
+    SERVER_PORT = args.port
 
     if args.selftest:
         return run_selftest()

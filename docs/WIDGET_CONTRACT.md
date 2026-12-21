@@ -1,6 +1,6 @@
 # Desktop Widget Mechanics Contract
 
-Every shipped and future widget in `WidgetCollection` shares a single PySide6 mechanics layer in [`widget_core/`](../widget_core/__init__.py). This ensures consistent right-click menus, resizing, dragging, settings presentation, unknown-config-key survival, and coordination with the Windows global desktop layout lock (`_shared/desktop_layout_lock.py` and `_shared/widget_move_mode.py`).
+Every shipped and future widget in `WidgetCollection` shares a single PySide6 mechanics layer in [`widget_core/`](../widget_core/__init__.py). This ensures consistent right-click menus, resizing, dragging, settings presentation, unknown-config-key survival, and coordination with an optional Windows desktop layout lock controller.
 
 ## 1. Adding a Future Widget
 
@@ -11,13 +11,13 @@ Every shipped and future widget in `WidgetCollection` shares a single PySide6 me
 2. **Use `widget_core.config` for persistence**
    - Store per-widget settings in `app_data_dir("<AppName>") / "config.json"`.
    - Always load with `load_json_config(path, defaults)` (`utf-8-sig`) and save atomically with `save_json_config(path, data, preserve_disk_unknown=True)` so unknown or future JSON keys survive upgrades.
-   - Use `read_background_config()` / `save_background_config(updates)` for the shared `DesktopWidgets/widget_background.json` file (legacy `LegacyWidgets` path is read-only on Windows and disabled on Linux).
+   - Use `read_background_config()` / `save_background_config(updates)` for the shared `DesktopWidgets/widget_background.json` file.
    - Wrap single-instance mutex/socket names with `instance_key(base_key)` so isolated launcher tests never collide with your live widgets.
 
 3. **Register the widget via `widget_core.registry`**
    - Create a `WidgetSpec` with a unique `widget_id`, `display_name`, concrete `window_title` (at least 3 characters whenever `python.exe` or `pythonw.exe` is in `process_names`), `process_names`, `config_path`, `min_size`, and `max_size`.
    - Call `register_widget(spec)` on startup (skipped during `--selftest`).
-   - **Important `PINNED` semantics:** Leave `pinned_restart=False` for normal top-level widgets (To-Do, Weather Summary, `SampleNoteWidget`). Set `pinned_restart=True` **only** for Windows `WorkerW`-pinned click-through widgets that also specify `executable_name` and `supports_desktop_pin=True` (Usage Monitor, Desktop Monitor). Never add To-Do Widget to `widget_move_mode.PINNED`.
+   - **Important `PINNED` semantics:** Leave `pinned_restart=False` for normal top-level widgets (To-Do, `SampleNoteWidget`). Set `pinned_restart=True` **only** for Windows `WorkerW`-pinned click-through widgets that also specify `executable_name` and `supports_desktop_pin=True` (Usage Monitor, Desktop Monitor). Never mark normal top-level widgets as `pinned_restart=True`.
 
 4. **Adopt canonical right-click & tray menus (`widget_core.menu`)**
    - Build menus with `build_widget_menu(MenuSpec(...), parent=self)`.
@@ -37,7 +37,7 @@ Every shipped and future widget in `WidgetCollection` shares a single PySide6 me
 
 5. **Use `widget_core.geometry` for resizing, dragging, and multi-display placement**
    - Use `EdgeMargins` (with `exclude_right_band` if a scrollbar sits near an edge), `hit_test_edges`, `cursor_for_edges`, `resize_rect_logical`, `resize_rect_physical`, and `clamp_to_screens`.
-   - For normal top-level cards (To-Do, Weather, Linux cards), use `CardInteractionController`, which handles 8-direction resize, hover cursors, mouse grab/release, Wayland `startSystemMove()`, edit leases, and geometry sync.
+   - For normal top-level cards (To-Do, Linux cards), use `CardInteractionController`, which handles 8-direction resize, hover cursors, mouse grab/release, Wayland `startSystemMove()`, edit leases, and geometry sync.
    - For Windows `WorkerW`-pinned click-through cards, use `widget_core.mouse_hook.DesktopCardHook` (hover-armed `WH_MOUSE_LL`). It supports right-click context menus while locked, passes `custom_right_click` through first (Desktop Monitor disk rows), never intercepts clicks outside the card or over foreign windows, and steps aside whenever a Qt popup menu is open.
 
 6. **Use `widget_core.settings_shell`**
@@ -61,10 +61,9 @@ Generate a complete, runnable, `widget_core`-compliant widget folder (with frost
 python scripts\new_widget.py "My Weather Widget"
 ```
 
-## 3. Reference Example & Weather Widget
+## 3. Reference Example
 
 - Minimal reference example: [`widget_core/examples/sample_widget.py`](../widget_core/examples/sample_widget.py) (`SampleNoteWidget`, window title `"Sample Future Widget"`).
-- Adopted Weather Summary widget: [`weather_widget/weather_widget.py`](../weather_widget/weather_widget.py) and stdlib fetcher [`weather_widget/weather_summarizer.py`](../weather_widget/weather_summarizer.py) (editable location/coordinates, auto-refresh interval, optional local Ollama summary with automatic plain-English fallback, tray icon, and `--selftest`). The superseded patch note lives in [`docs/patches/README.md`](patches/README.md).
 
 ## 4. Platform Caveats
 

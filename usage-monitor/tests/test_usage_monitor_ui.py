@@ -51,15 +51,17 @@ class TestPaths(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "win32", "the legacy background file is Windows only")
     def test_background_prefers_new_file_and_falls_back_to_legacy(self) -> None:
+        self.assertIsNone(usage_monitor.LEGACY_BG_CONFIG_PATH)
         self.assertEqual(usage_monitor.background_config_path(), usage_monitor.BG_CONFIG_PATH)
-        legacy = usage_monitor.LEGACY_BG_CONFIG_PATH
+        legacy = Path(_TMP) / "legacy_bg" / "widget_background.json"
         legacy.parent.mkdir(parents=True, exist_ok=True)
         legacy.write_text("{}", encoding="utf-8")
         try:
-            self.assertEqual(usage_monitor.background_config_path(), legacy)
-            usage_monitor.BG_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-            usage_monitor.BG_CONFIG_PATH.write_text("{}", encoding="utf-8")
-            self.assertEqual(usage_monitor.background_config_path(), usage_monitor.BG_CONFIG_PATH)
+            with mock.patch.object(usage_monitor, "LEGACY_BG_CONFIG_PATH", legacy):
+                self.assertEqual(usage_monitor.background_config_path(), legacy)
+                usage_monitor.BG_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+                usage_monitor.BG_CONFIG_PATH.write_text("{}", encoding="utf-8")
+                self.assertEqual(usage_monitor.background_config_path(), usage_monitor.BG_CONFIG_PATH)
         finally:
             legacy.unlink(missing_ok=True)
             usage_monitor.BG_CONFIG_PATH.unlink(missing_ok=True)
@@ -87,14 +89,16 @@ class TestPaths(unittest.TestCase):
         self.assertEqual(usage_monitor.RUN_VALUE_NAME, "DesktopWidgets.UsageMonitor")
 
     def test_background_file_has_no_legacy_fallback_on_linux(self) -> None:
-        with mock.patch.object(usage_monitor, "IS_WINDOWS", False):
-            legacy = usage_monitor.LEGACY_BG_CONFIG_PATH
-            legacy.parent.mkdir(parents=True, exist_ok=True)
-            legacy.write_text("{}", encoding="utf-8")
-            try:
+        self.assertIsNone(usage_monitor.LEGACY_BG_CONFIG_PATH)
+        legacy = Path(_TMP) / "legacy_bg" / "widget_background.json"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_text("{}", encoding="utf-8")
+        try:
+            with mock.patch.object(usage_monitor, "IS_WINDOWS", False), \
+                    mock.patch.object(usage_monitor, "LEGACY_BG_CONFIG_PATH", legacy):
                 self.assertEqual(usage_monitor.background_config_path(), usage_monitor.BG_CONFIG_PATH)
-            finally:
-                legacy.unlink(missing_ok=True)
+        finally:
+            legacy.unlink(missing_ok=True)
 
 
 class TestLinuxAutostartAndLock(unittest.TestCase):

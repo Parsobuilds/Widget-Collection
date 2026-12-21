@@ -258,7 +258,7 @@ from widget_core.contract import trigger_context_menu, validate_menu_contract, v
 from widget_core.examples.sample_widget import SampleNoteWidget
 from widget_core.layout_lock import LayoutLockClient
 
-# Portable stub controller so standalone Windows/Linux checkouts run without external _shared/.
+# Portable stub controller so standalone Windows/Linux checkouts run without an external controller.
 stub_dir = Path(os.environ["APPDATA"]) / "_stub_controller"
 stub_dir.mkdir(parents=True, exist_ok=True)
 lock_script = stub_dir / "desktop_layout_lock.py"
@@ -364,13 +364,9 @@ w.close()
 
     def test_real_aiwork_layout_lock_integration(self) -> None:
         env_script = os.environ.get("DESKTOP_LAYOUT_LOCK_SCRIPT", "").strip()
-        candidates = []
-        if env_script:
-            candidates.append(Path(env_script))
-        candidates.append(REPO_ROOT.parent / "_shared" / "desktop_layout_lock.py")
-        lock_script = next((p for p in candidates if p.is_file()), None)
+        lock_script = Path(env_script) if env_script and Path(env_script).is_file() else None
         if lock_script is None:
-            self.skipTest("External _shared/desktop_layout_lock.py not present in standalone checkout")
+            self.skipTest("External desktop_layout_lock.py not configured via DESKTOP_LAYOUT_LOCK_SCRIPT")
         code = rf"""
 import importlib.util, json, os, sys
 from pathlib import Path

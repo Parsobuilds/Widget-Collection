@@ -24,7 +24,10 @@ APPS: dict[str, tuple[str, str]] = {
     "TodoWidget.exe": ("DesktopWidgets.TodoWidget", "TodoWidget"),
     "UsageMonitor.exe": ("DesktopWidgets.UsageMonitor", "UsageMonitor"),
     "DesktopMonitor.exe": ("DesktopWidgets.DesktopMonitor", "DesktopMonitor"),
+    "CompanionServer.exe": ("DesktopWidgets.CompanionServer", "CompanionServer"),
+    "NowPlaying.exe": ("DesktopWidgets.NowPlaying", "NowPlaying"),
 }
+SELFTEST_PNG_APPS = frozenset({"TodoWidget.exe", "UsageMonitor.exe", "DesktopMonitor.exe"})
 RUN_VALUE_NAMES = [v[0] for v in APPS.values()]
 SELFTEST_TIMEOUT = 120
 INSTALL_TIMEOUT = 600
@@ -122,7 +125,7 @@ def do_uninstall(target: Path) -> None:
 
 
 def step_install_full(installer: Path, target: Path) -> None:
-    do_install(installer, target, "todo,usage,monitor", "startup")
+    do_install(installer, target, "todo,usage,monitor,companion,nowplaying", "startup")
     missing = [exe for exe in APPS if not (target / exe).is_file()]
     if missing:
         raise StepFailed(f"missing after install: {missing}")
@@ -143,10 +146,11 @@ def step_selftests(target: Path, out_dir: Path, work: Path) -> None:
         result = run([str(target / exe), "--selftest"], SELFTEST_TIMEOUT, env)
         if result.returncode != 0:
             raise StepFailed(f"{exe} --selftest exit code {result.returncode}\n{result.stdout}{result.stderr}")
-        png = selftest_png_path(folders["APPDATA"], exe)
-        if not png.is_file():
-            raise StepFailed(f"{exe} did not write {png}")
-        shutil.copy2(png, out_dir / f"{Path(exe).stem}_selftest_card.png")
+        if exe in SELFTEST_PNG_APPS:
+            png = selftest_png_path(folders["APPDATA"], exe)
+            if not png.is_file():
+                raise StepFailed(f"{exe} did not write {png}")
+            shutil.copy2(png, out_dir / f"{Path(exe).stem}_selftest_card.png")
         report(True, f"selftest {exe}")
 
 
@@ -183,8 +187,8 @@ def main(argv: list[str] | None = None) -> int:
     work = Path(tempfile.mkdtemp(prefix="dw_verify_"))
     target = work / "install"
     steps: list[tuple[str, Callable[[], None]]] = [
-        ("silent install (todo,usage,monitor + startup)", lambda: step_install_full(args.installer, target)),
-        ("run --selftest for all three apps", lambda: step_selftests(target, args.out, work)),
+        ("silent install (todo,usage,monitor,companion,nowplaying + startup)", lambda: step_install_full(args.installer, target)),
+        ("run --selftest for all installed apps", lambda: step_selftests(target, args.out, work)),
         ("silent uninstall removes program + Run values, keeps user data",
          lambda: step_uninstall_keeps_data(target)),
         ("todo-only reinstall installs only TodoWidget, then uninstall",
