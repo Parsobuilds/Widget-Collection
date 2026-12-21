@@ -22,7 +22,7 @@ class ProviderHeaderTests(unittest.TestCase):
         self.assertEqual(model_display_row(rows[2], summary).percent_used, 78)
 
     def test_independent_quotas_not_merged(self):
-        for kind in ("antigravity", "google_ai_studio_t3", "nanogpt_sub"):
+        for kind in ("google_ai_studio_t3", "nanogpt_sub"):
             rows = [row(kind, name, value) for name, value in (("Argon",12),("Hydrogen",37),("Flash",0))]
             summary = build_provider_summaries(rows)[0]
             self.assertIsNone(summary.primary_percent)

@@ -27,7 +27,7 @@ class HiddenRowsTests(unittest.TestCase):
         self.assertEqual(hidden_row_ids(None), [])
 
     def test_hidden_rows_are_dropped_for_any_provider(self) -> None:
-        for kind in ("nanogpt", "custom_json", "antigravity"):
+        for kind in ("nanogpt", "custom_json", "google_ai_studio_t3"):
             inst = instance(kind, settings={"hidden_rows": "b"})
             kept = visible_rows(inst, rows_for(inst, "a", "b", "c"))
             self.assertEqual([r.model_id for r in kept], ["a", "c"], kind)

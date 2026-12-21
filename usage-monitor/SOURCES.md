@@ -40,7 +40,6 @@ you add is an *instance* with its own id, label and settings.
 | kind | display name | stability | source | min poll |
 |---|---|---|---|---|
 | `claude_code` | Claude Code | unofficial | Claude Code sign-in file + `GET https://api.anthropic.com/api/oauth/usage` | 10 min |
-| `antigravity` | Antigravity | unofficial | T3 Code's Antigravity token file + Google Cloud Code `fetchAvailableModels` | 5 min |
 | `codex` | Codex | unofficial | Codex CLI `auth.json` + `GET https://chatgpt.com/backend-api/wham/usage` | 5 min |
 | `nanogpt_sub` | NanoGPT Subscription | official | `GET https://nano-gpt.com/api/subscription/v1/usage` | 5 min |
 | `nanogpt` | NanoGPT | official | `POST https://nano-gpt.com/api/check-balance` | 5 min |
@@ -196,66 +195,6 @@ you add is an *instance* with its own id, label and settings.
     "secondary_window": null
   },
   "credits": {"has_credits": false, "unlimited": false, "balance": "0"}
-}
-```
-
----
-
-## `antigravity`: Antigravity per-model quotas
-
-- **Token file:** written by T3 Code's Antigravity provider at
-  `%USERPROFILE%\.t3\userdata\providers\antigravity\<id>\antigravity-acp\acp_token.json`
-  with `refresh_token`, `client_id`, `client_secret` and `token_uri`. Detect
-  searches that folder and picks the newest file; if there is none it says
-  so plainly. The kind is hidden when `%USERPROFILE%\.t3` does not exist.
-  The OAuth client details come from that file; none are built into the
-  widget.
-- **Requests:**
-  1. `POST https://oauth2.googleapis.com/token` (form body
-     `grant_type=refresh_token`, `refresh_token`, `client_id`,
-     `client_secret`). The access token is kept in memory until it expires.
-     A `token_uri` that is not a Google host is ignored.
-  2. `POST https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels`
-     with `Authorization: Bearer <access token>` and body
-     `{"project": "aicode-consumers"}`. On HTTP 401 the token is renewed
-     once and the call retried.
-- **Rows:** one per entry of `models` that has `quotaInfo`, labelled with its
-  `displayName`. Percent used is `(1 - remainingFraction) * 100`. A
-  `quotaInfo` without `remainingFraction` means none is left (the reply
-  omits zero values). `resetTime` is the countdown.
-- **Stability:** unofficial. Internal Google Cloud Code endpoint, may change.
-- **Docs:** none for this endpoint. Product page: https://antigravity.google/
-- **Sample reply:**
-
-<!-- sample:antigravity -->
-```json
-{
-  "models": {
-    "example-flash-tiered": {
-      "displayName": "Gemini Flash",
-      "quotaInfo": {
-        "remainingFraction": 0.75,
-        "resetTime": "2030-01-01T04:00:00Z"
-      }
-    },
-    "example-sonnet-high": {
-      "displayName": "Claude Sonnet (Thinking)",
-      "quotaInfo": {
-        "remainingFraction": 0.5,
-        "resetTime": "2030-01-01T05:00:00Z"
-      }
-    },
-    "example-used-up": {
-      "displayName": "Example Model (used up)",
-      "quotaInfo": {
-        "resetTime": "2030-01-01T05:00:00Z"
-      }
-    },
-    "example-internal": {
-      "displayName": "Internal helper"
-    }
-  },
-  "defaultAgentModelId": "example-flash-tiered"
 }
 ```
 

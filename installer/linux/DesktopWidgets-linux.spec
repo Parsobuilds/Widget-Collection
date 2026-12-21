@@ -55,7 +55,7 @@ usage, usage_exe = widget(
     "UsageMonitor", "usage-monitor", "usage_monitor.py",
     ["provider_config", "secrets_store", "settings_window", "cache", "models",
      "providers", "providers.base", "providers.registry", "providers._t3db",
-     "providers.claude_code", "providers.codex", "providers.antigravity",
+     "providers.claude_code", "providers.codex",
      "providers.nanogpt", "providers.nanogpt_sub", "providers.openrouter", "providers.deepseek",
      "providers.google_ai_studio_t3", "providers.custom_json",
      "providers.manual_budget"] + KEYRING_LINUX + WIDGET_CORE_HIDDEN,
@@ -74,7 +74,7 @@ companion, companion_exe = widget(
      "blinker", "segno", "psutil", "pynvml", "todo_manager", "goals_manager",
      "provider_config", "secrets_store", "cache", "models", "usage_monitor",
      "providers", "providers.base", "providers.registry", "providers._t3db",
-     "providers.claude_code", "providers.codex", "providers.antigravity",
+     "providers.claude_code", "providers.codex",
      "providers.nanogpt", "providers.nanogpt_sub", "providers.openrouter", "providers.deepseek",
      "providers.google_ai_studio_t3", "providers.custom_json", "providers.manual_budget"]
     + KEYRING_LINUX + WIDGET_CORE_HIDDEN,
