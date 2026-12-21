@@ -26,6 +26,7 @@ if not getattr(sys, "frozen", False):
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import QTimer, Qt
 
+from widget_core.appearance import CardSurface
 from widget_core.config import (
     app_data_dir,
     get_os_autostart,
@@ -68,7 +69,10 @@ APP_NAME = "NowPlaying"
 AUTOSTART_ENTRY = "DesktopWidgets.NowPlaying"
 SINGLE_INSTANCE_BASE = "DesktopWidgets.NowPlaying.SingleInstance"
 
-# Visible card and the transparent margin that holds its glow.
+# Visible card and the transparent margin that holds its glow. The card surface
+# (frosted shared background, tint, rust glow, rim) is widget_core.appearance's,
+# the same as Desktop Monitor and Usage Monitor. The margin stays 6 px, not their
+# 7 px: it keeps the snapped layout, and only the faintest 0.5 px of glow is cut.
 CARD_W, CARD_H = 468, 72
 CARD_INSET = (6, 6, 6, 6)  # left, top, right, bottom
 WIN_W = CARD_W + CARD_INSET[0] + CARD_INSET[2]
@@ -77,6 +81,7 @@ MIN_SIZE = (WIN_W, WIN_H)
 MAX_SIZE = (WIN_W, WIN_H)
 
 POLL_MS = 250
+SURFACE_CHECK_MS = 1500  # how often to look for a new shared background or wallpaper
 POSITION_SAVE_MS = 5000
 PREV_RESTART_MS = 3000
 STALL_S = 8.0  # Play pressed but libvlc never reached Playing: treat the file as unplayable
@@ -283,6 +288,14 @@ class NowPlayingWidget(QtWidgets.QWidget):
         self._position_timer.setInterval(POSITION_SAVE_MS)
         self._position_timer.timeout.connect(self._save_position)
         self._position_timer.start()
+
+        # The shared card surface; a change to the shared background repaints the card.
+        self.surface = CardSurface(inset=CARD_INSET[0])
+        self.surface.refresh()
+        self._surface_timer = QTimer(self)
+        self._surface_timer.setInterval(SURFACE_CHECK_MS)
+        self._surface_timer.timeout.connect(self._check_surface)
+        self._surface_timer.start()
 
         self.interaction = CardInteractionController(
             self,
@@ -1026,42 +1039,9 @@ class NowPlayingWidget(QtWidgets.QWidget):
         p.end()
 
     def _paint_card(self, p: QtGui.QPainter) -> None:
-        card = self.card_rect()
-        rust = QtGui.QColor(C_RUST)
-        # Soft glow (box-shadow 0 0 8px .28 + 0 0 2px .5) as fading outlines in the inset.
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        for i in range(1, CARD_INSET[0] + 1):
-            alpha = int(round(255 * 0.28 * (1.0 - i / (CARD_INSET[0] + 1)) ** 2))
-            if i <= 1:
-                alpha = max(alpha, int(255 * 0.30))
-            c = QtGui.QColor(rust)
-            c.setAlpha(alpha)
-            p.setPen(QtGui.QPen(c, 1.0))
-            grow = i - 0.5
-            p.drawRoundedRect(card.adjusted(-grow, -grow, grow, grow), 10 + grow, 10 + grow)
-
-        path = QtGui.QPainterPath()
-        path.addRoundedRect(card, 10, 10)
-        grad = QtGui.QLinearGradient(card.topLeft(), card.bottomLeft())
-        grad.setColorAt(0.0, QtGui.QColor(22, 25, 34, 247))
-        grad.setColorAt(1.0, QtGui.QColor(16, 18, 24, 252))
-        p.fillPath(path, grad)
-        glow = QtGui.QRadialGradient(
-            QtCore.QPointF(card.x() + card.width() * 0.06, card.y()), card.width() * 0.6
-        )
-        glow.setColorAt(0.0, QtGui.QColor(224, 102, 43, 15))
-        glow.setColorAt(1.0, QtGui.QColor(224, 102, 43, 0))
-        p.fillPath(path, glow)
-        # Inner top highlight.
-        p.save()
-        p.setClipPath(path)
-        p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 13), 1.0))
-        p.drawLine(QtCore.QPointF(card.x() + 8, card.y() + 1.8), QtCore.QPointF(card.right() - 8, card.y() + 1.8))
-        p.restore()
-        border = card.adjusted(0.65, 0.65, -0.65, -0.65)
-        p.setPen(QtGui.QPen(rust, 1.3))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(border, 9.35, 9.35)
+        # Same surface as Desktop Monitor and Usage Monitor: frosted shared
+        # background, dark tint, rust glow and crisp rim, 14 px corners.
+        self.surface.paint(p, self)
 
     def _paint_art(self, p: QtGui.QPainter) -> None:
         p.drawPixmap(self._regions["art"].topLeft(), self._art_pixmap)
@@ -1366,6 +1346,14 @@ class NowPlayingWidget(QtWidgets.QWidget):
             except Exception:
                 pass
 
+    def moveEvent(self, event: QtGui.QMoveEvent) -> None:
+        super().moveEvent(event)
+        self.update()  # the frosted background is cut from wherever the card sits
+
+    def _check_surface(self) -> None:
+        if self.surface.refresh():
+            self.update()
+
     def nativeEvent(self, event_type: Any, message: Any) -> Any:
         if sys.platform == "win32" and event_type == b"windows_generic_MSG":
             try:
@@ -1393,6 +1381,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
         self._shut_down = True
         self._poll_timer.stop()
         self._position_timer.stop()
+        self._surface_timer.stop()
         try:
             self._save_position()
             self.save_config()

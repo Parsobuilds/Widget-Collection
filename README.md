@@ -14,7 +14,7 @@ Three frosted-glass widgets bring your tasks, AI usage and computer stats to you
 
 **Desktop Monitor** displays live CPU, GPU, RAM and disk metrics, with **LIVE**, **LOG** and **PROCS** tabs. It supports NVIDIA, AMD, Intel and integrated graphics. An optional CPU temperature sensor helper adds temperature readings when supported. In Settings you can customize the status indicator, drive visibility and background image.
 
-**Now Playing** (`now_playing/`) is a compact `468x72` VLC-powered local-music card showing album art, track metadata, seek bar, and transport controls (`Prev`, `-10s`, `Play/Pause`, `+10s`, `Next`) plus a folder picker and canonical right-click menu. It starts paused and restores your last folder, track, and position; see [`now_playing/README.md`](now_playing/README.md) for dependencies and tests.
+**Now Playing** (`now_playing/`) is a compact `468x72` VLC-powered local-music card showing album art, track metadata, seek bar, and transport controls (`Prev`, `-10s`, `Play/Pause`, `+10s`, `Next`) plus a folder picker and canonical right-click menu. It starts paused and restores your last folder, track, and position. It wears the same frosted card, tint and rust glow as Desktop Monitor and Usage Monitor (`widget_core/appearance.py`), installs as `NowPlaying.exe` with the others, and plays through an installed 64-bit VLC; see [`now_playing/README.md`](now_playing/README.md) for dependencies and tests.
 
 ## Mobile Companion (Phone / PWA / Android)
 

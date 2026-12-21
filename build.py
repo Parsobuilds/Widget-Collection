@@ -1,4 +1,4 @@
-"""Build and verify the four executables and optional per-user installer."""
+"""Build and verify the widget executables and optional per-user installer."""
 
 from __future__ import annotations
 
@@ -37,7 +37,10 @@ LHM_DLLS = (
     "System.Text.Encodings.Web.dll", "System.Text.Json.dll",
     "System.Threading.AccessControl.dll", "System.Threading.Tasks.Extensions.dll",
 )
-APPS = ("TodoWidget", "UsageMonitor", "DesktopMonitor", "CompanionServer", "CpuTempHelper")
+APPS = ("TodoWidget", "UsageMonitor", "DesktopMonitor", "CompanionServer", "NowPlaying",
+        "CpuTempHelper")
+# Every app but the elevated helper lives in dist/DesktopWidgets and shares its _internal.
+BUNDLED_APPS = APPS[:-1]
 
 
 def run(command: list[str], cwd: Path = PROJECT,
@@ -59,7 +62,8 @@ def ensure_venv() -> None:
         run([sys.executable, "-m", "venv", str(VENV)])
     probe = subprocess.run(
         [str(venv_python()), "-c",
-         "import PySide6, keyring, clr, PyInstaller, PIL, psutil, pynvml, wmi, win32api, flask, segno"],
+         "import PySide6, keyring, clr, PyInstaller, PIL, psutil, pynvml, wmi, win32api, flask, segno,"
+         " vlc, mutagen"],
         cwd=PROJECT, capture_output=True,
     )
     if probe.returncode:
@@ -129,9 +133,9 @@ def write_version_info(version: str) -> None:
 
 def verify_apps() -> None:
     """Smoke-test frozen programs using isolated, empty user data folders."""
-    required = [DIST / "DesktopWidgets" / f"{app}.exe" for app in APPS[:4]]
-    required.append(DIST / "CpuTempHelper" / "CpuTempHelper.exe")
-    required.extend(DIST / "CpuTempHelper" / "lhm" / name for name in LHM_DLLS)
+    programs = [DIST / "DesktopWidgets" / f"{app}.exe" for app in BUNDLED_APPS]
+    programs.append(DIST / "CpuTempHelper" / "CpuTempHelper.exe")
+    required = programs + [DIST / "CpuTempHelper" / "lhm" / name for name in LHM_DLLS]
     for path in required:
         if not path.is_file():
             raise RuntimeError(f"Missing build output: {path.relative_to(PROJECT)}")
@@ -142,7 +146,7 @@ def verify_apps() -> None:
             folder = root / name
             folder.mkdir()
             env[name] = str(folder)
-        for exe in required[:5]:
+        for exe in programs:
             run([str(exe), "--selftest"], env=env)
 
 

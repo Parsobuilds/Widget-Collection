@@ -2,6 +2,8 @@
 
 VLC-powered local-music desktop card (`468x72` visible card, `480x84` window with `6 px` transparent glow margin) built on `widget_core`.
 
+The card surface is the one Desktop Monitor and Usage Monitor paint, shared through `widget_core/appearance.py`: the shared background image (or the frosted wallpaper) behind a dark tint, a five-stroke rust glow, a crisp `#F59A63` rim and `14 px` corners. Changing the background in any widget's **Background & Blur** settings updates this card within about `1.5 s`.
+
 ## Layout & controls
 - **Left (`52x52`):** album art in priority order: embedded picture (ID3 `APIC`, FLAC picture, MP4 `covr`, Ogg/Opus `metadata_block_picture`, ASF `WM/Picture`) -> folder image (`cover.jpg`, `cover.png`, `folder.jpg`, `folder.png`, `front.jpg`) -> deterministic warm generated cover.
 - **Middle:** bold title with ellipsis, muted `artist · album` line (separator hidden when either field is blank; briefly shows `Volume: XX%` on scroll wheel), clickable/draggable progress bar with elapsed and total times.
@@ -27,6 +29,13 @@ Settings are stored in `%APPDATA%\DesktopWidgets\NowPlaying\config.json` (Window
 Both are omitted from `requirements-build-linux.txt` so Linux CI runs safely without `libvlc` or `mutagen`.
 
 ## Run (`cmd`)
+`build.py` freezes it as `dist\DesktopWidgets\NowPlaying.exe`, next to the other widgets and sharing their `_internal` folder. Installed:
+```cmd
+"%LOCALAPPDATA%\Programs\DesktopWidgets\NowPlaying.exe"
+```
+**Start with Windows** (right-click menu) writes `DesktopWidgets.NowPlaying` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, pointing at the exe it runs from; the installer's startup task writes the same value.
+
+From source:
 ```cmd
 .build-venv\Scripts\pythonw.exe now_playing\now_playing.py
 ```

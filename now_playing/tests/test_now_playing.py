@@ -20,11 +20,12 @@ for cand in (str(REPO_ROOT), str(WIDGET_DIR)):
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6 import QtCore, QtWidgets  # noqa: E402
+from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
 
 import library  # noqa: E402
 import now_playing  # noqa: E402
 from backend import FakeBackend  # noqa: E402
+from widget_core import appearance  # noqa: E402
 from widget_core.contract import (  # noqa: E402
     extract_menu_labels,
     trigger_context_menu,
@@ -57,6 +58,10 @@ class WidgetCase(unittest.TestCase):
         )
         self.env.start()
         self.addCleanup(self.env.stop)
+        # Never read the real desktop wallpaper: without a shared background the body is flat.
+        wallpaper = mock.patch("widget_core.appearance.desktop_wallpaper", return_value=None)
+        wallpaper.start()
+        self.addCleanup(wallpaper.stop)
         library.clear_scan_cache()
         self.cfg = self.tmp / "NowPlaying" / "config.json"
         self.music = self.tmp / "music"
@@ -497,6 +502,67 @@ class PlaybackTests(WidgetCase):
         self.assertFalse(w.scanning)
         self.assertEqual(self.fakes[-1].current_path, self.tracks[0])
         self.assertEqual(self.fakes[-1].play_calls, 0)
+
+
+class CardSurfaceTests(WidgetCase):
+    """The card wears the shared DesktopWidgets surface: frost, tint, rust glow, rim."""
+
+    def body_pixel(self, image: QtGui.QImage, w: now_playing.NowPlayingWidget) -> QtGui.QColor:
+        # Below the album art and clear of every glow stroke: plain card body.
+        art = w._regions["art"]
+        x, y = int(art.center().x()), int(art.bottom()) + 2
+        self.assertLess(y, now_playing.CARD_INSET[1] + now_playing.CARD_H - 7)
+        return image.pixelColor(x, y)
+
+    def test_card_uses_the_shared_surface_geometry(self) -> None:
+        w = self.make_widget()
+        self.assertEqual(w.surface.inset, now_playing.CARD_INSET[0])
+        self.assertEqual(w.surface.radius, appearance.CORNER_RADIUS)
+        self.assertEqual((w.width(), w.height()), (now_playing.WIN_W, now_playing.WIN_H))
+
+    def test_glow_rim_and_see_through_margin(self) -> None:
+        w = self.make_widget()
+        image = w.grab().toImage()
+        self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+        rim = image.pixelColor(now_playing.WIN_W // 2, now_playing.CARD_INSET[1])
+        self.assertGreater(rim.alpha(), 230)
+        self.assertGreater(rim.red(), 200)
+        self.assertTrue(rim.red() > rim.green() > rim.blue())
+        body = self.body_pixel(image, w)
+        self.assertEqual(body.alpha(), 255)
+        self.assertTrue(all(c < 30 for c in (body.red(), body.green(), body.blue())))
+
+    def test_shared_background_shows_through_the_tint(self) -> None:
+        from PIL import Image
+
+        picture = self.tmp / "red.png"
+        Image.new("RGB", (64, 64), (200, 40, 40)).save(picture)
+        bg_file = self.tmp / "DesktopWidgets" / "widget_background.json"
+        bg_file.parent.mkdir(parents=True, exist_ok=True)
+        bg_file.write_text(json.dumps({
+            "image_path": str(picture), "blur_radius": 0, "tint_opacity": 0.5,
+            "brightness": 1.0, "saturation": 1.0, "fit_mode": "per_widget",
+        }), encoding="utf-8")
+        w = self.make_widget()
+        self.assertEqual(w.surface.tint(), 0.5)
+        body = self.body_pixel(w.grab().toImage(), w)
+        # 50 % of #0B0D12 over (200, 40, 40).
+        self.assertAlmostEqual(body.red(), 106, delta=3)
+        self.assertAlmostEqual(body.green(), 26, delta=3)
+        self.assertAlmostEqual(body.blue(), 29, delta=3)
+
+    def test_moving_the_card_repaints_and_background_change_is_picked_up(self) -> None:
+        w = self.make_widget()
+        with mock.patch.object(w, "update") as update:
+            # A hidden widget gets its move event only when shown, so deliver one directly.
+            old = w.pos()
+            APP.sendEvent(w, QtGui.QMoveEvent(old + QtCore.QPoint(5, 0), old))
+            update.assert_called_once()
+        with mock.patch.object(w.surface, "refresh", return_value=True), mock.patch.object(w, "update") as update:
+            w._check_surface()
+            update.assert_called_once()
+        w.shutdown()
+        self.assertFalse(w._surface_timer.isActive())
 
 
 if __name__ == "__main__":

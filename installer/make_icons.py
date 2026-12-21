@@ -8,7 +8,7 @@ from PIL import Image, ImageDraw
 def main() -> None:
     destination = Path(__file__).resolve().parents[1] / "build"
     destination.mkdir(exist_ok=True)
-    for name, color in (("usage", "#61d9b0"), ("monitor", "#81afff")):
+    for name, color in (("usage", "#61d9b0"), ("monitor", "#81afff"), ("now_playing", "#E0662B")):
         path = destination / f"{name}_icon.ico"
         if path.exists():
             continue
@@ -19,6 +19,10 @@ def main() -> None:
             for index, height in enumerate((65, 115, 165)):
                 x = 48 + index * 58
                 draw.rounded_rectangle((x, 212 - height, x + 38, 212), radius=8, fill=color)
+        elif name == "now_playing":  # play triangle over a half-filled progress bar
+            draw.polygon(((92, 56), (92, 164), (184, 110)), fill=color)
+            draw.rounded_rectangle((48, 190, 208, 206), radius=8, fill="#2B3A50")
+            draw.rounded_rectangle((48, 190, 136, 206), radius=8, fill=color)
         else:
             draw.rounded_rectangle((34, 43, 222, 178), radius=14, outline=color, width=14)
             draw.line((128, 178, 128, 213), fill=color, width=14)
