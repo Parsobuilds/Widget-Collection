@@ -9,6 +9,7 @@ The card surface is the one Desktop Monitor and Usage Monitor paint, shared thro
 - **Middle:** bold title with ellipsis, muted `artist · album` line (separator hidden when either field is blank; briefly shows `Volume: XX%` on scroll wheel), clickable/draggable progress bar with elapsed and total times.
 - **Right (`160 px`):** `● NOW PLAYING` status indicator (green playing, amber paused, grey idle) with `FOLDER` pill (or `IDLE` + `Choose folder` button when no folder is chosen), and vector-drawn transport controls: `Prev`, `-10s`, `Play/Pause`, `+10s`, `Next`.
 - **Volume:** scroll the mouse wheel over the card in steps of `5` (`0-100`).
+- **Volume normalization:** built-in non-destructive EBU R128 loudness normalization (enabled by default; toggle in **Settings...** under **Loudness**). Measures tracks in the background via `ffmpeg`, caches results in `loudness_cache.json` next to `config.json` without modifying music files, and applies pure flat preamp gain with true-peak clipping protection.
 - **Prev:** restarts the track when position is `> 3 s`, otherwise goes to the previous track (wrapping to the last).
 - **Empty & missing-VLC states:** never crashes when the music folder is missing/empty or `libvlc` is unavailable.
 
@@ -25,8 +26,9 @@ Settings are stored in `%APPDATA%\DesktopWidgets\NowPlaying\config.json` (Window
 ## Dependencies (`now_playing/requirements.txt`)
 - `python-vlc==3.0.21203`
 - `mutagen==1.48.1`
+- Optional: `ffmpeg` on `PATH` for automatic EBU R128 volume normalization (gracefully skipped when absent).
 
-Both are omitted from `requirements-build-linux.txt` so Linux CI runs safely without `libvlc` or `mutagen`.
+Both Python packages are omitted from `requirements-build-linux.txt` so Linux CI runs safely without `libvlc` or `mutagen`.
 
 ## Run (`cmd`)
 `build.py` freezes it as `dist\DesktopWidgets\NowPlaying.exe`, next to the other widgets and sharing their `_internal` folder. Installed:

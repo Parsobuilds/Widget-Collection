@@ -41,6 +41,17 @@ class FakeBackendTests(unittest.TestCase):
         fb.volume = -3
         self.assertEqual(fb.volume, 0)
 
+    def test_gain_db_clamped_and_recorded(self) -> None:
+        fb = FakeBackend()
+        self.assertEqual(fb.gain_db, 0.0)
+        self.assertEqual(fb.gain_history, [])
+        fb.gain_db = -6.25
+        fb.gain_db = 35.0
+        fb.gain_db = -42.0
+        fb.gain_db = float("nan")
+        self.assertEqual(fb.gain_db, 0.0)
+        self.assertEqual(fb.gain_history, [-6.25, 20.0, -20.0, 0.0])
+
     def test_unreadable_and_unavailable(self) -> None:
         self.assertFalse(FakeBackend(unreadable={"x"}).load("x"))
         self.assertFalse(FakeBackend(available=False).load("y"))
@@ -97,11 +108,65 @@ class MediaPlayableTests(unittest.TestCase):
             self.assertTrue(b._media_playable(M(slow, None), 0), slow)
 
 
+class VlcGainTests(unittest.TestCase):
+    """Mocked VlcBackend gain_db tests covering flat preamp equalizer and cleanup."""
+
+    def test_gain_applies_preamp_reapplies_on_play_and_releases(self) -> None:
+        fake_eq = mock.Mock()
+        fake_player = mock.Mock()
+        fake_player.play.return_value = 0
+        fake_player.get_state.return_value = "Stopped"
+        fake_instance = mock.Mock()
+        fake_instance.media_player_new.return_value = fake_player
+        fake_vlc = mock.Mock()
+        fake_vlc.Instance.return_value = fake_instance
+        fake_vlc.AudioEqualizer.return_value = fake_eq
+        fake_vlc.State = mock.Mock(
+            Playing="Playing",
+            Paused="Paused",
+            Opening="Opening",
+            Buffering="Buffering",
+            Ended="Ended",
+            Stopped="Stopped",
+            Error="Error",
+            NothingSpecial="NothingSpecial",
+        )
+
+        with mock.patch.object(backend, "_import_vlc_safely", return_value=fake_vlc):
+            b = VlcBackend(initial_volume=50)
+        self.assertTrue(b.available)
+
+        b.gain_db = -4.5
+        self.assertEqual(b.gain_db, -4.5)
+        fake_vlc.AudioEqualizer.assert_called_once_with()
+        fake_eq.set_preamp.assert_called_with(-4.5)
+        fake_player.set_equalizer.assert_called_with(fake_eq)
+
+        # Near-zero gain detaches the equalizer cleanly.
+        b.gain_db = 0.02
+        self.assertEqual(b.gain_db, 0.02)
+        fake_player.set_equalizer.assert_called_with(None)
+
+        # Clamping bounds [-20, 20] and re-application inside play().
+        b.gain_db = 28.0
+        self.assertEqual(b.gain_db, 20.0)
+        fake_eq.set_preamp.assert_called_with(20.0)
+        b._loaded = True
+        fake_player.set_equalizer.reset_mock()
+        self.assertTrue(b.play())
+        fake_player.set_equalizer.assert_called_with(fake_eq)
+
+        # release() detaches and releases the equalizer.
+        b.release()
+        fake_player.set_equalizer.assert_called_with(None)
+        fake_eq.release.assert_called_once_with()
+
+
 class LinuxSafetyTests(unittest.TestCase):
     FORBIDDEN = {"vlc", "winreg", "wmi", "pythoncom"}
 
     def test_no_top_level_platform_imports(self) -> None:
-        for name in ("now_playing.py", "backend.py", "library.py", "art.py"):
+        for name in ("now_playing.py", "backend.py", "library.py", "art.py", "loudness.py"):
             tree = ast.parse((WIDGET_DIR / name).read_text(encoding="utf-8"))
             for node in tree.body:
                 mods: list[str] = []
@@ -153,6 +218,11 @@ class RealVlcSilentTests(unittest.TestCase):
         with mock.patch.object(b._player, "play", side_effect=AssertionError("play must not be called")):
             self.assertTrue(b.load(str(wav_path)))
             self.assertGreater(b.length(), 0)
+            b.gain_db = -3.5
+            self.assertEqual(b.gain_db, -3.5)
+            self.assertIsNotNone(b._equalizer)
+            b.gain_db = 0.0
+            self.assertEqual(b.gain_db, 0.0)
             b.set_time(400)
             self.assertEqual(b.get_time(), 400)  # pending seek reported while not started
         self.assertFalse(b.is_playing())

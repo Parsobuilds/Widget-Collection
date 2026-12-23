@@ -23,6 +23,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
 
 import library  # noqa: E402
+import loudness  # noqa: E402
 import now_playing  # noqa: E402
 from backend import FakeBackend  # noqa: E402
 from widget_core import appearance  # noqa: E402
@@ -79,11 +80,17 @@ class WidgetCase(unittest.TestCase):
         return _make
 
     def make_widget(self, **kw) -> now_playing.NowPlayingWidget:
+        register = kw.pop("register", False)
+        loudness_measurer = kw.pop("loudness_measurer", None)
+        async_loudness = kw.pop("async_loudness", None)
+        async_scan = kw.pop("async_scan", False)
         w = now_playing.NowPlayingWidget(
             config_path=self.cfg,
-            register=kw.pop("register", False),
+            register=register,
             backend_factory=self.factory(**kw),
-            async_scan=False,
+            async_scan=async_scan,
+            loudness_measurer=loudness_measurer,
+            async_loudness=async_loudness,
         )
         self.addCleanup(w.close)
         return w
@@ -502,6 +509,86 @@ class PlaybackTests(WidgetCase):
         self.assertFalse(w.scanning)
         self.assertEqual(self.fakes[-1].current_path, self.tracks[0])
         self.assertEqual(self.fakes[-1].play_calls, 0)
+
+
+class LoudnessNormalizationTests(WidgetCase):
+    def test_default_normalize_volume_config_is_true_and_persists(self) -> None:
+        w = self.make_widget()
+        self.assertTrue(w.config["normalize_volume"])
+        w.save_config()
+        saved = json.loads(self.cfg.read_text(encoding="utf-8"))
+        self.assertTrue(saved["normalize_volume"])
+
+        w.set_normalize_volume(False)
+        saved = json.loads(self.cfg.read_text(encoding="utf-8"))
+        self.assertFalse(saved["normalize_volume"])
+
+    def test_cached_loudness_applies_gain_on_load_without_playing(self) -> None:
+        cache = loudness.LoudnessCache(self.cfg.parent / "loudness_cache.json")
+        cache.put(self.tracks[0], loudness.LoudnessMeasurement(-10.0, -1.0))
+        cache.put(self.tracks[1], loudness.LoudnessMeasurement(-22.0, -10.0))
+        cache.save()
+
+        w, fb = self.loaded_widget()
+        self.assertEqual(fb.current_path, self.tracks[0])
+        self.assertEqual(fb.play_calls, 0)
+        self.assertFalse(w.playing)
+        self.assertEqual(fb.gain_db, -6.0)
+
+        w.next_track()
+        self.assertEqual(fb.current_path, self.tracks[1])
+        self.assertEqual(fb.play_calls, 0)
+        self.assertEqual(fb.gain_db, 6.0)
+
+    def test_async_measurement_updates_current_track_and_ignores_stale(self) -> None:
+        measurements = {
+            self.tracks[0]: loudness.LoudnessMeasurement(-11.0, -1.0),
+            self.tracks[1]: loudness.LoudnessMeasurement(-20.0, -8.0),
+        }
+        w = self.make_widget(
+            loudness_measurer=lambda p: measurements.get(p),
+            async_loudness=True,
+        )
+        fb = self.fakes[-1]
+        w.load_folder(str(self.music))
+
+        deadline = QtCore.QDeadlineTimer(3000)
+        while fb.gain_db != -5.0 and not deadline.hasExpired():
+            APP.processEvents(QtCore.QEventLoop.ProcessEventsFlag.AllEvents, 20)
+        self.assertEqual(fb.gain_db, -5.0)
+        self.assertEqual(fb.play_calls, 0)
+
+        # A stale signal for a non-current track must not overwrite the current gain.
+        w._on_loudness_measured(self.tracks[1], 4.0)
+        self.assertEqual(fb.gain_db, -5.0)
+
+    def test_settings_checkbox_toggles_normalization_off_and_on(self) -> None:
+        cache = loudness.LoudnessCache(self.cfg.parent / "loudness_cache.json")
+        cache.put(self.tracks[0], loudness.LoudnessMeasurement(-10.0, -1.0))
+        cache.save()
+
+        w, fb = self.loaded_widget()
+        self.assertEqual(fb.gain_db, -6.0)
+
+        dlg = w.build_settings_dialog()
+        self.addCleanup(dlg.close)
+        self.assertTrue(dlg._normalize_check.isChecked())
+        dlg._normalize_check.setChecked(False)
+        with mock.patch.object(now_playing.NowPlayingWidget, "build_settings_dialog", return_value=dlg), \
+                mock.patch.object(dlg, "exec", return_value=QtWidgets.QDialog.DialogCode.Accepted):
+            w.open_settings()
+        self.assertFalse(w.config["normalize_volume"])
+        self.assertEqual(fb.gain_db, 0.0)
+
+        dlg2 = w.build_settings_dialog()
+        self.addCleanup(dlg2.close)
+        self.assertFalse(dlg2._normalize_check.isChecked())
+        dlg2._normalize_check.setChecked(True)
+        with mock.patch.object(now_playing.NowPlayingWidget, "build_settings_dialog", return_value=dlg2), \
+                mock.patch.object(dlg2, "exec", return_value=QtWidgets.QDialog.DialogCode.Accepted):
+            w.open_settings()
+        self.assertTrue(w.config["normalize_volume"])
+        self.assertEqual(fb.gain_db, -6.0)
 
 
 class CardSurfaceTests(WidgetCase):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import math
 import os
 import sys
 import threading
@@ -63,6 +64,16 @@ class PlayerBackend(ABC):
     @abstractmethod
     def volume(self, value: int) -> None:
         """Set volume level clamped to 0..100."""
+
+    @property
+    def gain_db(self) -> float:
+        """Return normalization gain offset in dB (0.0 by default)."""
+        return 0.0
+
+    @gain_db.setter
+    def gain_db(self, value: float) -> None:
+        """Set normalization gain offset in dB (no-op by default)."""
+        del value
 
     @abstractmethod
     def is_playing(self) -> bool:
@@ -183,6 +194,8 @@ class VlcBackend(PlayerBackend):
         self._player: Any = None
         self._media: Any = None
         self._volume: int = max(0, min(100, int(initial_volume)))
+        self._gain_db: float = 0.0
+        self._equalizer: Any = None
         self._duration_ms: int = 0
         self._pending_seek_ms: int | None = None
         # Position shown while libvlc is still opening after a start-time play.
@@ -397,6 +410,7 @@ class VlcBackend(PlayerBackend):
                 self._media.add_option("start-time=0")
                 self._start_option_set = False
             self._player.audio_set_volume(self._volume)
+            self._apply_gain_db()
             rc = self._player.play()
             if rc == -1:
                 return False
@@ -494,6 +508,35 @@ class VlcBackend(PlayerBackend):
             except Exception:
                 pass
 
+    @property
+    def gain_db(self) -> float:
+        return self._gain_db
+
+    @gain_db.setter
+    def gain_db(self, value: float) -> None:
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            num = 0.0
+        if not math.isfinite(num):
+            num = 0.0
+        self._gain_db = max(-20.0, min(20.0, num))
+        self._apply_gain_db()
+
+    def _apply_gain_db(self) -> None:
+        if not self._available or self._player is None or self._vlc is None:
+            return
+        try:
+            if abs(self._gain_db) < 0.05:
+                self._player.set_equalizer(None)
+                return
+            if self._equalizer is None:
+                self._equalizer = self._vlc.AudioEqualizer()
+            self._equalizer.set_preamp(float(self._gain_db))
+            self._player.set_equalizer(self._equalizer)
+        except Exception:
+            pass
+
     def is_playing(self) -> bool:
         if not self._available or self._player is None or self._vlc is None:
             return False
@@ -525,13 +568,19 @@ class VlcBackend(PlayerBackend):
         player = self._player
         media = self._media
         instance = self._instance
+        equalizer = self._equalizer
         self._player = None
         self._media = None
         self._instance = None
+        self._equalizer = None
         self._available = False
         self._loaded = False
 
         if player is not None:
+            try:
+                player.set_equalizer(None)
+            except Exception:
+                pass
             try:
                 player.stop()
             except Exception:
@@ -540,6 +589,13 @@ class VlcBackend(PlayerBackend):
                 player.release()
             except Exception:
                 pass
+        if equalizer is not None:
+            release_eq = getattr(equalizer, "release", None)
+            if callable(release_eq):
+                try:
+                    release_eq()
+                except Exception:
+                    pass
         if media is not None:
             try:
                 media.release()
@@ -578,6 +634,8 @@ class FakeBackend(PlayerBackend):
         self.default_duration_ms: int = max(0, int(default_duration_ms))
         self.unreadable: set[str] = set(unreadable) if unreadable else set()
         self._volume: int = max(0, min(100, int(initial_volume)))
+        self._gain_db: float = 0.0
+        self.gain_history: list[float] = []
 
         self.play_calls: int = 0
         self.pause_calls: int = 0
@@ -667,6 +725,22 @@ class FakeBackend(PlayerBackend):
     @volume.setter
     def volume(self, value: int) -> None:
         self._volume = max(0, min(100, int(value)))
+
+    @property
+    def gain_db(self) -> float:
+        return self._gain_db
+
+    @gain_db.setter
+    def gain_db(self, value: float) -> None:
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            num = 0.0
+        if not math.isfinite(num):
+            num = 0.0
+        clamped = max(-20.0, min(20.0, num))
+        self._gain_db = clamped
+        self.gain_history.append(clamped)
 
     def is_playing(self) -> bool:
         return self.playing
