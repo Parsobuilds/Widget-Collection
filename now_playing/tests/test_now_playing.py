@@ -515,13 +515,30 @@ class LoudnessNormalizationTests(WidgetCase):
     def test_default_normalize_volume_config_is_true_and_persists(self) -> None:
         w = self.make_widget()
         self.assertTrue(w.config["normalize_volume"])
+        self.assertEqual(w.config["target_lufs"], -14.0)
         w.save_config()
         saved = json.loads(self.cfg.read_text(encoding="utf-8"))
         self.assertTrue(saved["normalize_volume"])
+        self.assertEqual(saved["target_lufs"], -14.0)
 
         w.set_normalize_volume(False)
         saved = json.loads(self.cfg.read_text(encoding="utf-8"))
         self.assertFalse(saved["normalize_volume"])
+
+    def test_target_lufs_clamped_on_load_and_persists(self) -> None:
+        self.write_config({"target_lufs": -42.0})
+        w = self.make_widget()
+        self.assertEqual(w.config["target_lufs"], loudness.MIN_TARGET_LUFS)
+
+        w.set_target_lufs(-11.0)
+        self.assertEqual(w.config["target_lufs"], -11.0)
+        saved = json.loads(self.cfg.read_text(encoding="utf-8"))
+        self.assertEqual(saved["target_lufs"], -11.0)
+
+        w.set_target_lufs(-3.0)
+        self.assertEqual(w.config["target_lufs"], loudness.MAX_TARGET_LUFS)
+        saved = json.loads(self.cfg.read_text(encoding="utf-8"))
+        self.assertEqual(saved["target_lufs"], loudness.MAX_TARGET_LUFS)
 
     def test_cached_loudness_applies_gain_on_load_without_playing(self) -> None:
         cache = loudness.LoudnessCache(self.cfg.parent / "loudness_cache.json")
@@ -533,12 +550,12 @@ class LoudnessNormalizationTests(WidgetCase):
         self.assertEqual(fb.current_path, self.tracks[0])
         self.assertEqual(fb.play_calls, 0)
         self.assertFalse(w.playing)
-        self.assertEqual(fb.gain_db, -6.0)
+        self.assertEqual(fb.gain_db, -4.0)
 
         w.next_track()
         self.assertEqual(fb.current_path, self.tracks[1])
         self.assertEqual(fb.play_calls, 0)
-        self.assertEqual(fb.gain_db, 6.0)
+        self.assertEqual(fb.gain_db, 8.0)
 
     def test_async_measurement_updates_current_track_and_ignores_stale(self) -> None:
         measurements = {
@@ -553,14 +570,19 @@ class LoudnessNormalizationTests(WidgetCase):
         w.load_folder(str(self.music))
 
         deadline = QtCore.QDeadlineTimer(3000)
-        while fb.gain_db != -5.0 and not deadline.hasExpired():
+        while fb.gain_db != -3.0 and not deadline.hasExpired():
             APP.processEvents(QtCore.QEventLoop.ProcessEventsFlag.AllEvents, 20)
-        self.assertEqual(fb.gain_db, -5.0)
+        self.assertEqual(fb.gain_db, -3.0)
         self.assertEqual(fb.play_calls, 0)
 
         # A stale signal for a non-current track must not overwrite the current gain.
         w._on_loudness_measured(self.tracks[1], 4.0)
-        self.assertEqual(fb.gain_db, -5.0)
+        self.assertEqual(fb.gain_db, -3.0)
+
+        # Changing target_lufs before a stale callback arrives must use the new target from cache.
+        w.config["target_lufs"] = -18.0
+        w._on_loudness_measured(self.tracks[0], -3.0)
+        self.assertEqual(fb.gain_db, -7.0)
 
     def test_settings_checkbox_toggles_normalization_off_and_on(self) -> None:
         cache = loudness.LoudnessCache(self.cfg.parent / "loudness_cache.json")
@@ -568,12 +590,14 @@ class LoudnessNormalizationTests(WidgetCase):
         cache.save()
 
         w, fb = self.loaded_widget()
-        self.assertEqual(fb.gain_db, -6.0)
+        self.assertEqual(fb.gain_db, -4.0)
 
         dlg = w.build_settings_dialog()
         self.addCleanup(dlg.close)
         self.assertTrue(dlg._normalize_check.isChecked())
+        self.assertTrue(dlg._target_lufs_slider.isEnabled())
         dlg._normalize_check.setChecked(False)
+        self.assertFalse(dlg._target_lufs_slider.isEnabled())
         with mock.patch.object(now_playing.NowPlayingWidget, "build_settings_dialog", return_value=dlg), \
                 mock.patch.object(dlg, "exec", return_value=QtWidgets.QDialog.DialogCode.Accepted):
             w.open_settings()
@@ -583,12 +607,42 @@ class LoudnessNormalizationTests(WidgetCase):
         dlg2 = w.build_settings_dialog()
         self.addCleanup(dlg2.close)
         self.assertFalse(dlg2._normalize_check.isChecked())
+        self.assertFalse(dlg2._target_lufs_slider.isEnabled())
         dlg2._normalize_check.setChecked(True)
+        self.assertTrue(dlg2._target_lufs_slider.isEnabled())
         with mock.patch.object(now_playing.NowPlayingWidget, "build_settings_dialog", return_value=dlg2), \
                 mock.patch.object(dlg2, "exec", return_value=QtWidgets.QDialog.DialogCode.Accepted):
             w.open_settings()
         self.assertTrue(w.config["normalize_volume"])
-        self.assertEqual(fb.gain_db, -6.0)
+        self.assertEqual(fb.gain_db, -4.0)
+
+    def test_settings_target_lufs_slider_updates_gain_live_from_cache_without_rescan(self) -> None:
+        cache = loudness.LoudnessCache(self.cfg.parent / "loudness_cache.json")
+        cache.put(self.tracks[0], loudness.LoudnessMeasurement(-18.0, -8.0))
+        cache.save()
+
+        measure_calls: list[str] = []
+
+        def _measurer(path: str) -> loudness.LoudnessMeasurement | None:
+            measure_calls.append(path)
+            return loudness.LoudnessMeasurement(-18.0, -8.0)
+
+        w, fb = self.loaded_widget(loudness_measurer=_measurer, async_loudness=False)
+        self.assertEqual(fb.gain_db, 4.0)
+        self.assertEqual(measure_calls, [])
+
+        dlg = w.build_settings_dialog()
+        self.addCleanup(dlg.close)
+        self.assertEqual(dlg._target_lufs_slider.value(), -14)
+        self.assertTrue(dlg._target_lufs_slider.isEnabled())
+        dlg._target_lufs_slider.setValue(-12)
+        with mock.patch.object(now_playing.NowPlayingWidget, "build_settings_dialog", return_value=dlg), \
+                mock.patch.object(dlg, "exec", return_value=QtWidgets.QDialog.DialogCode.Accepted):
+            w.open_settings()
+
+        self.assertEqual(w.config["target_lufs"], -12.0)
+        self.assertEqual(fb.gain_db, 6.0)
+        self.assertEqual(measure_calls, [])
 
 
 class CardSurfaceTests(WidgetCase):

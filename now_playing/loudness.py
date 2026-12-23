@@ -16,7 +16,9 @@ import tempfile
 import threading
 from typing import Any, Callable, Sequence
 
-DEFAULT_TARGET_LUFS: float = -16.0
+MIN_TARGET_LUFS: float = -20.0
+MAX_TARGET_LUFS: float = -10.0
+DEFAULT_TARGET_LUFS: float = -14.0
 MAX_TRUE_PEAK_DBTP: float = -1.0
 MIN_GAIN_DB: float = -18.0
 MAX_GAIN_DB: float = 12.0
@@ -44,6 +46,20 @@ class LoudnessMeasurement:
 def _normalize_path_key(path: str | Path) -> str:
     """Return a canonical filesystem key for ``path``."""
     return os.path.normcase(os.path.abspath(str(path)))
+
+
+def clamp_target_lufs(value: Any) -> float:
+    """Convert ``value`` to a finite target loudness clamped to ``[MIN_TARGET_LUFS, MAX_TARGET_LUFS]``."""
+    if isinstance(value, bool):
+        return DEFAULT_TARGET_LUFS
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return DEFAULT_TARGET_LUFS
+    if not math.isfinite(numeric):
+        return DEFAULT_TARGET_LUFS
+    clamped = max(MIN_TARGET_LUFS, min(MAX_TARGET_LUFS, numeric))
+    return round(clamped, 1)
 
 
 def compute_gain_db(
@@ -340,7 +356,7 @@ class LoudnessScanner:
         self._cache = cache
         self._on_measured = on_measured
         self._custom_measurer = measurer
-        self._target_lufs = float(target_lufs)
+        self._target_lufs = clamp_target_lufs(target_lufs)
         self._max_peak_dbtp = float(max_peak_dbtp)
         self._save_every = max(1, int(save_every))
 
@@ -351,6 +367,12 @@ class LoudnessScanner:
         self._proc_holder: list[subprocess.Popen[bytes]] = []
         self._stopped: bool = False
         self._thread: threading.Thread | None = None
+
+    def set_target_lufs(self, target_lufs: float) -> None:
+        """Update the target loudness used when computing gains for measured tracks."""
+        clamped = clamp_target_lufs(target_lufs)
+        with self._cond:
+            self._target_lufs = clamped
 
     def _measure(self, path: str) -> LoudnessMeasurement | None:
         if self._custom_measurer is not None:
@@ -491,9 +513,11 @@ class LoudnessScanner:
                     if newly_measured:
                         self._cache.put(path_str, measurement)
                         unsaved += 1
+                    with self._cond:
+                        target_lufs = self._target_lufs
                     gain_db = compute_gain_db(
                         measurement,
-                        target_lufs=self._target_lufs,
+                        target_lufs=target_lufs,
                         max_peak_dbtp=self._max_peak_dbtp,
                     )
                     try:

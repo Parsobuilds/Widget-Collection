@@ -136,6 +136,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "position_s": 0.0,
     "volume": 80,
     "normalize_volume": True,
+    "target_lufs": loudness.DEFAULT_TARGET_LUFS,
     "shuffle": False,
     "loop_mode": "off",
 }
@@ -242,6 +243,9 @@ class NowPlayingWidget(QtWidgets.QWidget):
             self.config["loop_mode"] = "off"
         self.config["volume"] = clamp_volume(self.config.get("volume", 80))
         self.config["normalize_volume"] = bool(self.config.get("normalize_volume", True))
+        self.config["target_lufs"] = loudness.clamp_target_lufs(
+            self.config.get("target_lufs", loudness.DEFAULT_TARGET_LUFS)
+        )
         self._async_scan = async_scan
         self._async_loudness = (
             (async_scan or loudness_measurer is not None)
@@ -288,6 +292,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
             self._loudness_cache,
             self._emit_loudness_measured,
             measurer=loudness_measurer,
+            target_lufs=float(self.config["target_lufs"]),
         )
         self._pending_restore: tuple[str, float] | None = None
         self._art_pixmap = art.load_art_pixmap("empty", "", size=52, radius=6.0)
@@ -620,6 +625,31 @@ class NowPlayingWidget(QtWidgets.QWidget):
         norm_check.setToolTip("Keep tracks at a consistent loudness without compression")
         norm_check.setChecked(bool(self.config.get("normalize_volume", True)))
         form.addRow("Loudness", norm_check)
+        target_row = QtWidgets.QWidget()
+        target_lay = QtWidgets.QHBoxLayout(target_row)
+        target_lay.setContentsMargins(0, 0, 0, 0)
+        target_slider = QtWidgets.QSlider(Qt.Orientation.Horizontal)
+        target_slider.setRange(int(loudness.MIN_TARGET_LUFS), int(loudness.MAX_TARGET_LUFS))
+        target_slider.setSingleStep(1)
+        target_slider.setValue(
+            int(round(loudness.clamp_target_lufs(self.config.get("target_lufs", loudness.DEFAULT_TARGET_LUFS))))
+        )
+        target_tip = "Target playback loudness in LUFS (higher = louder; peaks stay capped at -1 dBTP)"
+        target_slider.setToolTip(target_tip)
+        target_label = QtWidgets.QLabel(f"{target_slider.value()} LUFS")
+        target_label.setFixedWidth(60)
+        target_label.setToolTip(target_tip)
+        target_slider.valueChanged.connect(lambda v: target_label.setText(f"{v} LUFS"))
+        target_lay.addWidget(target_slider, 1)
+        target_lay.addWidget(target_label)
+
+        def _sync_target_enabled(enabled: bool) -> None:
+            target_slider.setEnabled(enabled)
+            target_label.setEnabled(enabled)
+
+        _sync_target_enabled(norm_check.isChecked())
+        norm_check.toggled.connect(_sync_target_enabled)
+        form.addRow("Target loudness", target_row)
         if self.backend.available:
             status_text = "VLC ready"
             if not self._ffmpeg_available:
@@ -651,6 +681,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
         dlg._default_edit = default_edit  # type: ignore[attr-defined]
         dlg._volume_slider = vol_slider  # type: ignore[attr-defined]
         dlg._normalize_check = norm_check  # type: ignore[attr-defined]
+        dlg._target_lufs_slider = target_slider  # type: ignore[attr-defined]
         return dlg
 
     def open_settings(self) -> None:
@@ -660,6 +691,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
         new_folder = dlg._folder_edit.text().strip()  # type: ignore[attr-defined]
         self.config["default_folder"] = dlg._default_edit.text().strip()  # type: ignore[attr-defined]
         self.set_volume(dlg._volume_slider.value())  # type: ignore[attr-defined]
+        self.set_target_lufs(float(dlg._target_lufs_slider.value()))  # type: ignore[attr-defined]
         self.set_normalize_volume(dlg._normalize_check.isChecked())  # type: ignore[attr-defined]
         vals = dlg.behavior.values() if dlg.behavior else {}
         if "autostart" in vals:
@@ -840,13 +872,22 @@ class NowPlayingWidget(QtWidgets.QWidget):
         if flag and self._async_loudness:
             self._enqueue_playlist_loudness(current)
 
+    def set_target_lufs(self, value: float) -> None:
+        """Update target playback loudness (LUFS) and recompute current track gain from cache."""
+        clamped = loudness.clamp_target_lufs(value)
+        self.config["target_lufs"] = clamped
+        self._loudness_scanner.set_target_lufs(clamped)
+        self.save_config()
+        self._apply_track_gain(self.playlist.current_track())
+
     def _apply_track_gain(self, path: str | None) -> None:
         if not path or not self.config.get("normalize_volume", True):
             self.backend.gain_db = 0.0
             return
         measurement = self._loudness_cache.get(path)
         if measurement is not None:
-            self.backend.gain_db = loudness.compute_gain_db(measurement)
+            target_lufs = float(self.config.get("target_lufs", loudness.DEFAULT_TARGET_LUFS))
+            self.backend.gain_db = loudness.compute_gain_db(measurement, target_lufs=target_lufs)
             if self._async_loudness:
                 nxt = self._peek_next_track()
                 if nxt and nxt != path:
@@ -865,7 +906,12 @@ class NowPlayingWidget(QtWidgets.QWidget):
         if not self.config.get("normalize_volume", True):
             return
         if self.playlist.current_track() == path:
-            self.backend.gain_db = gain_db
+            measurement = self._loudness_cache.get(path)
+            if measurement is not None:
+                target_lufs = float(self.config.get("target_lufs", loudness.DEFAULT_TARGET_LUFS))
+                self.backend.gain_db = loudness.compute_gain_db(measurement, target_lufs=target_lufs)
+            else:
+                self.backend.gain_db = gain_db
 
     # --------------------------------------------------------------- playback
     def _set_empty_art(self) -> None:
