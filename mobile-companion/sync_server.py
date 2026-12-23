@@ -1371,11 +1371,9 @@ def render_terminal_qr(url: str) -> str:
 def serve_pair_page():
     """Render a clean QR-code pairing page for connecting phones on the same network."""
     ips = get_network_ips()
-    primary = (
-        f"http://{ips['lan']}:{SERVER_PORT}"
-        if ips.get("lan")
-        else (f"http://{ips['tailscale']}:{SERVER_PORT}" if ips.get("tailscale") else f"http://127.0.0.1:{SERVER_PORT}")
-    )
+    lan_url = f"http://{ips['lan']}:{SERVER_PORT}" if ips.get("lan") else None
+    tailscale_url = f"http://{ips['tailscale']}:{SERVER_PORT}" if ips.get("tailscale") else None
+    primary = lan_url or tailscale_url or f"http://127.0.0.1:{SERVER_PORT}"
     svg_markup = ""
     try:
         import segno  # type: ignore
@@ -1383,6 +1381,15 @@ def serve_pair_page():
         svg_markup = segno.make(primary, error="l").svg_inline(scale=6, dark="#00e5ff", light="#0d1117")
     except Exception:
         svg_markup = f"<p style='color:#9fb3c8'>Open <code>{primary}</code> on your phone.</p>"
+
+    url_rows = []
+    if lan_url and lan_url != tailscale_url:
+        url_rows.append(f"<p><span class='lbl'>Wi-Fi LAN</span><br><code>{lan_url}</code></p>")
+    if tailscale_url:
+        url_rows.append(f"<p><span class='lbl'>Tailscale</span><br><code>{tailscale_url}</code></p>")
+    if not url_rows:
+        url_rows.append(f"<p><code>{primary}</code></p>")
+    urls_html = "".join(url_rows)
 
     html = (
         "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
@@ -1392,10 +1399,11 @@ def serve_pair_page():
         "background:#0a0d13;color:#e6edf3;font-family:system-ui,sans-serif;text-align:center;padding:24px}"
         ".card{background:#111722;border:1px solid rgba(255,255,255,.1);border-radius:16px;padding:28px;max-width:360px}"
         "h1{font-size:18px;margin:0 0 8px;color:#00e5ff}p{font-size:13px;color:#9fb3c8;margin:8px 0}"
-        "code{background:rgba(255,255,255,.08);padding:3px 7px;border-radius:6px;color:#fff}</style></head>"
+        ".lbl{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#7d93ab}"
+        "code{display:inline-block;margin-top:4px;background:rgba(255,255,255,.08);padding:3px 7px;border-radius:6px;color:#fff}</style></head>"
         f"<body><div class='card'><h1>Pair Your Phone</h1><p>Scan with your camera to open Desktop Widgets</p>"
         f"<div style='margin:16px 0'>{svg_markup}</div>"
-        f"<p><code>{primary}</code></p></div></body></html>"
+        f"{urls_html}</div></body></html>"
     )
     return Response(html, mimetype="text/html")
 
