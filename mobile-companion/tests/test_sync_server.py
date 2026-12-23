@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shlex
+import subprocess
 import sys
 import tempfile
 import time
@@ -19,6 +22,16 @@ import sync_server  # noqa: E402
 
 
 class SyncServerTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._orig_token = sync_server.WIDGET_SYNC_TOKEN
+        self._orig_config = sync_server.SYNC_CONFIG
+        sync_server.WIDGET_SYNC_TOKEN = ""
+        sync_server.SYNC_CONFIG = {}
+
+    def tearDown(self) -> None:
+        sync_server.WIDGET_SYNC_TOKEN = self._orig_token
+        sync_server.SYNC_CONFIG = self._orig_config
+
     def test_allowed_client_ips(self) -> None:
         self.assertTrue(sync_server.is_allowed_client_ip("127.0.0.1"))
         self.assertTrue(sync_server.is_allowed_client_ip("::1"))
@@ -51,9 +64,70 @@ class SyncServerTest(unittest.TestCase):
 
     def test_selftest_and_qr_renderer(self) -> None:
         self.assertEqual(sync_server.run_selftest(), 0)
+        sync_server.WIDGET_SYNC_TOKEN = "live-config-token"
+        self.assertEqual(sync_server.run_selftest(), 0)
         qr = sync_server.render_terminal_qr("http://127.0.0.1:8888")
         # Empty string only if optional segno is not installed; non-empty when installed
         self.assertIsInstance(qr, str)
+
+    def test_unknown_api_route_returns_404_json(self) -> None:
+        client = sync_server.app.test_client()
+        for route in ("/api/does-not-exist", "/api/nested/missing", "/api/", "/api"):
+            resp = client.get(route, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+            self.assertEqual(resp.status_code, 404, f"Expected 404 for {route}")
+            self.assertEqual(resp.get_json(), {"error": "Not found"})
+
+    def test_load_sync_config_respects_empty_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "sync_config.json"
+            cfg_path.write_text(json.dumps({"token": "disk-secret"}), encoding="utf-8")
+            with mock.patch.object(sync_server, "BASE_DIR", Path(tmp)), \
+                    mock.patch.object(sync_server, "SUITE_DATA_DIR", Path(tmp)):
+                with mock.patch.dict(os.environ, {"WIDGET_SYNC_CONFIG": ""}, clear=False):
+                    self.assertEqual(sync_server.load_sync_config(), {})
+                with mock.patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("WIDGET_SYNC_CONFIG", None)
+                    self.assertEqual(sync_server.load_sync_config(), {"token": "disk-secret"})
+
+    def test_api_services_quotes_remote_ssh_unit_names(self) -> None:
+        injected_unit = "foo.service; touch /tmp/pwned"
+        normal_unit = "nginx.service"
+        sync_server.SYNC_CONFIG = {
+            "remote_hosts": [
+                {
+                    "id": "box1",
+                    "name": "Box 1",
+                    "ssh_target": "user@box1",
+                    "services": [
+                        {"unit": injected_unit, "name": "Injected"},
+                        {"unit": normal_unit, "name": "Nginx"},
+                    ],
+                }
+            ]
+        }
+        fake_proc = subprocess.CompletedProcess(
+            args=["ssh"], returncode=0, stdout="active\ninactive\n", stderr=""
+        )
+        client = sync_server.app.test_client()
+        with mock.patch.object(sync_server, "get_network_ips", return_value={"lan": None, "tailscale": None}), \
+                mock.patch.object(sync_server, "_collect_local_services", return_value=[]), \
+                mock.patch.object(sync_server.subprocess, "run", return_value=fake_proc) as mock_run:
+            resp = client.get("/api/services", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+
+        self.assertEqual(resp.status_code, 200)
+        mock_run.assert_called_once()
+        cmd = mock_run.call_args[0][0]
+        expected_remote_cmd = (
+            "systemctl is-active "
+            + shlex.quote(injected_unit)
+            + " "
+            + shlex.quote(normal_unit)
+            + "; true"
+        )
+        self.assertEqual(cmd[-1], expected_remote_cmd)
+        body = resp.get_json()
+        self.assertTrue(body["remotes"]["box1"]["reachable"])
+        self.assertEqual(body["remotes"]["box1"]["healthy_count"], 1)
 
     def test_usage_monitor_endpoint_with_populated_rows(self) -> None:
         from unittest import mock
