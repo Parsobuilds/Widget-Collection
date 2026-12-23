@@ -72,9 +72,9 @@ async function initConnection() {
   } else if (window.location.protocol.startsWith('http') && window.location.port) {
     state.serverHost = window.location.origin;
   } else {
-    state.serverHost = 'http://127.0.0.1:8888';
+    state.serverHost = '';
     if (window.Capacitor?.Plugins?.Agenda) switchScreen('Calendar');
-    else openSettingsModal();
+    openSettingsModal();
   }
 
   await checkConnection();
@@ -82,6 +82,11 @@ async function initConnection() {
 }
 
 async function checkConnection() {
+  if (!state.serverHost) {
+    setConnectionStatus(false, 'Setup needed');
+    showSyncBanner('Enter your PC sync server URL in Settings to connect.');
+    return;
+  }
   updateConnBadge('detecting', 'Connecting...');
   try {
     const controller = new AbortController();

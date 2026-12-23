@@ -62,6 +62,36 @@ class SyncServerTest(unittest.TestCase):
         self.assertEqual(pair.status_code, 200)
         self.assertIn(b"Pair Your Phone", pair.data)
 
+    def test_pair_page_displays_tailscale_url_alongside_lan(self) -> None:
+        client = sync_server.app.test_client()
+        original_port = sync_server.SERVER_PORT
+        sync_server.SERVER_PORT = 8888
+        try:
+            with mock.patch.object(
+                sync_server,
+                "get_network_ips",
+                return_value={"lan": "192.168.1.50", "tailscale": "100.64.0.10"},
+            ):
+                resp = client.get("/pair", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+            self.assertEqual(resp.status_code, 200)
+            html = resp.get_data(as_text=True)
+            self.assertIn("http://192.168.1.50:8888", html)
+            self.assertIn("http://100.64.0.10:8888", html)
+            self.assertIn("Tailscale", html)
+
+            with mock.patch.object(
+                sync_server,
+                "get_network_ips",
+                return_value={"lan": "192.168.1.50", "tailscale": None},
+            ):
+                resp_lan_only = client.get("/pair", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+            self.assertEqual(resp_lan_only.status_code, 200)
+            html_lan_only = resp_lan_only.get_data(as_text=True)
+            self.assertIn("http://192.168.1.50:8888", html_lan_only)
+            self.assertNotIn("Tailscale", html_lan_only)
+        finally:
+            sync_server.SERVER_PORT = original_port
+
     def test_selftest_and_qr_renderer(self) -> None:
         self.assertEqual(sync_server.run_selftest(), 0)
         sync_server.WIDGET_SYNC_TOKEN = "live-config-token"
