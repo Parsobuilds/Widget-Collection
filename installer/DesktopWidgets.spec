@@ -81,7 +81,7 @@ companion, companion_exe = widget(
 # libvlc is not bundled: backend.py loads it from the installed 64-bit VLC.
 playing, playing_exe = widget(
     "NowPlaying", "now_playing", "now_playing.py",
-    ["art", "backend", "library", "vlc", "widget_core.appearance", "PIL.Image",
+    ["art", "backend", "library", "loudness", "vlc", "widget_core.appearance", "PIL.Image",
      "PIL.ImageEnhance", "PIL.ImageFilter"]
     + collect_submodules("mutagen") + WIDGET_CORE_HIDDEN,
     [], BUILD / "now_playing_icon.ico",

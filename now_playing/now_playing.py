@@ -60,6 +60,7 @@ from widget_core.settings_shell import (
 
 import art
 import library
+import loudness
 from backend import PlayerBackend, VlcBackend
 
 WINDOW_TITLE = "Now Playing Widget"
@@ -134,6 +135,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "track": "",
     "position_s": 0.0,
     "volume": 80,
+    "normalize_volume": True,
     "shuffle": False,
     "loop_mode": "off",
 }
@@ -203,6 +205,10 @@ class _ScanSignals(QtCore.QObject):
     finished = QtCore.Signal(int, str, list)
 
 
+class _LoudnessSignals(QtCore.QObject):
+    measured = QtCore.Signal(str, float)
+
+
 # Win32 constants for keeping the card on the desktop layer (same as Gemma/Mic Switch).
 _HWND_BOTTOM = 1
 _SWP_NOSIZE = 0x0001
@@ -223,6 +229,8 @@ class NowPlayingWidget(QtWidgets.QWidget):
         backend_factory: Callable[[int], PlayerBackend] | None = None,
         async_scan: bool = True,
         restore: bool = True,
+        loudness_measurer: Callable[[str], loudness.LoudnessMeasurement | None] | None = None,
+        async_loudness: bool | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle(WINDOW_TITLE)
@@ -233,8 +241,17 @@ class NowPlayingWidget(QtWidgets.QWidget):
         if self.config.get("loop_mode") not in library.LOOP_MODES:
             self.config["loop_mode"] = "off"
         self.config["volume"] = clamp_volume(self.config.get("volume", 80))
+        self.config["normalize_volume"] = bool(self.config.get("normalize_volume", True))
         self._async_scan = async_scan
+        self._async_loudness = (
+            (async_scan or loudness_measurer is not None)
+            if async_loudness is None
+            else bool(async_loudness)
+        )
         self._scan_cache_path = self.config_path.parent / "scan_cache.json"
+        self._loudness_cache_path = self.config_path.parent / "loudness_cache.json"
+        self._loudness_cache = loudness.LoudnessCache(self._loudness_cache_path)
+        self._ffmpeg_available = loudness_measurer is not None or (loudness.find_ffmpeg() is not None)
 
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setMouseTracking(True)
@@ -265,6 +282,13 @@ class NowPlayingWidget(QtWidgets.QWidget):
         self._scan_token = 0
         self._scan_signals = _ScanSignals()
         self._scan_signals.finished.connect(self._on_scan_finished)
+        self._loudness_signals = _LoudnessSignals()
+        self._loudness_signals.measured.connect(self._on_loudness_measured)
+        self._loudness_scanner = loudness.LoudnessScanner(
+            self._loudness_cache,
+            self._emit_loudness_measured,
+            measurer=loudness_measurer,
+        )
         self._pending_restore: tuple[str, float] | None = None
         self._art_pixmap = art.load_art_pixmap("empty", "", size=52, radius=6.0)
         self._volume_flash_until = 0.0
@@ -592,9 +616,17 @@ class NowPlayingWidget(QtWidgets.QWidget):
         vol_lay.addWidget(vol_slider, 1)
         vol_lay.addWidget(vol_label)
         form.addRow("Volume", vol_row)
-        status = QtWidgets.QLabel(
-            "VLC ready" if self.backend.available else (self.backend.error_message or "VLC not found")
-        )
+        norm_check = QtWidgets.QCheckBox("Normalize track volume")
+        norm_check.setToolTip("Keep tracks at a consistent loudness without compression")
+        norm_check.setChecked(bool(self.config.get("normalize_volume", True)))
+        form.addRow("Loudness", norm_check)
+        if self.backend.available:
+            status_text = "VLC ready"
+            if not self._ffmpeg_available:
+                status_text += " (ffmpeg not found \u2014 normalizer inactive)"
+        else:
+            status_text = self.backend.error_message or "VLC not found"
+        status = QtWidgets.QLabel(status_text)
         form.addRow("Player", status)
 
         appearance = AppearanceSection(
@@ -618,6 +650,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
         dlg._folder_edit = folder_edit  # type: ignore[attr-defined]
         dlg._default_edit = default_edit  # type: ignore[attr-defined]
         dlg._volume_slider = vol_slider  # type: ignore[attr-defined]
+        dlg._normalize_check = norm_check  # type: ignore[attr-defined]
         return dlg
 
     def open_settings(self) -> None:
@@ -627,6 +660,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
         new_folder = dlg._folder_edit.text().strip()  # type: ignore[attr-defined]
         self.config["default_folder"] = dlg._default_edit.text().strip()  # type: ignore[attr-defined]
         self.set_volume(dlg._volume_slider.value())  # type: ignore[attr-defined]
+        self.set_normalize_volume(dlg._normalize_check.isChecked())  # type: ignore[attr-defined]
         vals = dlg.behavior.values() if dlg.behavior else {}
         if "autostart" in vals:
             self._set_autostart(bool(vals["autostart"]))
@@ -695,6 +729,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
     ) -> None:
         """Scan ``folder`` (off the UI thread when async) and load its first track paused."""
         self._stop_playback()
+        self._loudness_scanner.clear_queue()
         self.config["folder"] = str(folder)
         if restore_track is None:
             self.config["track"] = ""
@@ -751,7 +786,86 @@ class NowPlayingWidget(QtWidgets.QWidget):
             self.backend.set_time(int(restore[1] * 1000))
             self.config["position_s"] = float(restore[1])
             self.save_config()
+        if (
+            loaded is not None
+            and self._async_loudness
+            and self.config.get("normalize_volume", True)
+            and tracks
+        ):
+            self._enqueue_playlist_loudness(loaded)
         self.update()
+
+    # --------------------------------------------------------------- loudness
+    def _emit_loudness_measured(
+        self,
+        path: str,
+        _measurement: loudness.LoudnessMeasurement,
+        gain_db: float,
+    ) -> None:
+        self._loudness_signals.measured.emit(path, gain_db)
+
+    def _peek_next_track(self) -> str | None:
+        tracks = self.playlist.tracks
+        idx = self.playlist.index
+        if not tracks or idx < 0:
+            return None
+        if idx + 1 < len(tracks):
+            return tracks[idx + 1]
+        if self.playlist.loop_mode == "folder" and len(tracks) > 1:
+            return tracks[0]
+        return None
+
+    def _enqueue_playlist_loudness(self, current: str | None) -> None:
+        if not self._async_loudness or not self.config.get("normalize_volume", True):
+            return
+        priority_paths: list[str] = []
+        if current:
+            priority_paths.append(current)
+        nxt = self._peek_next_track()
+        if nxt and nxt != current:
+            priority_paths.append(nxt)
+        if priority_paths:
+            self._loudness_scanner.enqueue(priority_paths, priority=True)
+        remaining = [p for p in self.playlist.tracks if p not in priority_paths]
+        if remaining:
+            self._loudness_scanner.enqueue(remaining, priority=False)
+
+    def set_normalize_volume(self, enabled: bool) -> None:
+        """Enable or disable non-destructive EBU R128 volume normalization."""
+        flag = bool(enabled)
+        self.config["normalize_volume"] = flag
+        self.save_config()
+        current = self.playlist.current_track()
+        self._apply_track_gain(current)
+        if flag and self._async_loudness:
+            self._enqueue_playlist_loudness(current)
+
+    def _apply_track_gain(self, path: str | None) -> None:
+        if not path or not self.config.get("normalize_volume", True):
+            self.backend.gain_db = 0.0
+            return
+        measurement = self._loudness_cache.get(path)
+        if measurement is not None:
+            self.backend.gain_db = loudness.compute_gain_db(measurement)
+            if self._async_loudness:
+                nxt = self._peek_next_track()
+                if nxt and nxt != path:
+                    self._loudness_scanner.enqueue([nxt], priority=True)
+            return
+        self.backend.gain_db = 0.0
+        if self._async_loudness:
+            priority_paths = [path]
+            nxt = self._peek_next_track()
+            if nxt and nxt != path:
+                priority_paths.append(nxt)
+            self._loudness_scanner.enqueue(priority_paths, priority=True)
+
+    @QtCore.Slot(str, float)
+    def _on_loudness_measured(self, path: str, gain_db: float) -> None:
+        if not self.config.get("normalize_volume", True):
+            return
+        if self.playlist.current_track() == path:
+            self.backend.gain_db = gain_db
 
     # --------------------------------------------------------------- playback
     def _set_empty_art(self) -> None:
@@ -763,6 +877,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
             return False
         if not self.backend.load(path):
             return False
+        self._apply_track_gain(path)
         self._saw_playing = False
         self.track_info = library.read_track_metadata(path)
         try:
@@ -1386,6 +1501,10 @@ class NowPlayingWidget(QtWidgets.QWidget):
             self._save_position()
             self.save_config()
         finally:
+            try:
+                self._loudness_scanner.stop()
+            except Exception:
+                pass
             try:
                 self.backend.release()
             except Exception:
