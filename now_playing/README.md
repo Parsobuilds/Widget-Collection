@@ -9,7 +9,7 @@ The card surface is the one Desktop Monitor and Usage Monitor paint, shared thro
 - **Middle:** bold title with ellipsis, muted `artist · album` line (separator hidden when either field is blank; briefly shows `Volume: XX%` on scroll wheel), clickable/draggable progress bar with elapsed and total times.
 - **Right (`160 px`):** `● NOW PLAYING` status indicator (green playing, amber paused, grey idle) with `FOLDER` pill (or `IDLE` + `Choose folder` button when no folder is chosen), and vector-drawn transport controls: `Prev`, `-10s`, `Play/Pause`, `+10s`, `Next`.
 - **Volume:** scroll the mouse wheel over the card in steps of `5` (`0-100`).
-- **Volume normalization:** built-in non-destructive EBU R128 loudness normalization (enabled by default; toggle in **Settings...** under **Loudness**). Measures tracks in the background via `ffmpeg`, caches results in `loudness_cache.json` next to `config.json` without modifying music files, and applies pure flat preamp gain with true-peak clipping protection.
+- **Volume normalization:** built-in non-destructive EBU R128 loudness normalization (enabled by default; toggle in **Settings...** under **Loudness**, with a **Target loudness** slider from `-20` to `-10 LUFS`, default `-14 LUFS`). Measures tracks in the background via `ffmpeg`, caches results in `loudness_cache.json` next to `config.json` without modifying music files, and applies pure flat preamp gain with `-1 dBTP` true-peak clipping protection; changing Target loudness recalculates gain live from cache without rescanning.
 - **Prev:** restarts the track when position is `> 3 s`, otherwise goes to the previous track (wrapping to the last).
 - **Empty & missing-VLC states:** never crashes when the music folder is missing/empty or `libvlc` is unavailable.
 

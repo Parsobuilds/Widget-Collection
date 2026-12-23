@@ -24,6 +24,7 @@ from loudness import (  # noqa: E402
     LoudnessCache,
     LoudnessMeasurement,
     LoudnessScanner,
+    clamp_target_lufs,
     compute_gain_db,
     parse_ebur128_summary,
 )
@@ -46,17 +47,34 @@ def _write_sine_wav(path: Path, *, amplitude: float, seconds: float = 1.0, freq:
     return path
 
 
+class ClampTargetLufsTests(unittest.TestCase):
+    def test_defaults_and_clamps_bounds(self) -> None:
+        self.assertEqual(loudness.DEFAULT_TARGET_LUFS, -14.0)
+        self.assertEqual(loudness.MIN_TARGET_LUFS, -20.0)
+        self.assertEqual(loudness.MAX_TARGET_LUFS, -10.0)
+        self.assertEqual(clamp_target_lufs(-14.0), -14.0)
+        self.assertEqual(clamp_target_lufs(-25.0), loudness.MIN_TARGET_LUFS)
+        self.assertEqual(clamp_target_lufs(-5.0), loudness.MAX_TARGET_LUFS)
+        self.assertEqual(clamp_target_lufs("-16.26"), -16.3)
+
+    def test_invalid_and_non_finite_fall_back_to_default(self) -> None:
+        for bad in (None, "not-a-number", object(), float("nan"), float("inf"), float("-inf"), True, False):
+            self.assertEqual(clamp_target_lufs(bad), loudness.DEFAULT_TARGET_LUFS)
+
+
 class ComputeGainTests(unittest.TestCase):
     def test_loud_track_attenuated(self) -> None:
         m = LoudnessMeasurement(integrated_lufs=-10.0, true_peak_dbtp=-0.5)
-        self.assertEqual(compute_gain_db(m), -6.0)
+        self.assertEqual(compute_gain_db(m), round(loudness.DEFAULT_TARGET_LUFS - (-10.0), 2))
+        self.assertEqual(compute_gain_db(m, target_lufs=-16.0), -6.0)
 
     def test_quiet_track_boosted_without_clipping(self) -> None:
         m = LoudnessMeasurement(integrated_lufs=-24.0, true_peak_dbtp=-12.0)
-        self.assertEqual(compute_gain_db(m), 8.0)
+        self.assertEqual(compute_gain_db(m), round(loudness.DEFAULT_TARGET_LUFS - (-24.0), 2))
+        self.assertEqual(compute_gain_db(m, target_lufs=-16.0), 8.0)
 
     def test_true_peak_protection_caps_boost(self) -> None:
-        # Target delta is +8.0 dB, but true peak at -4.0 dBTP allows at most +3.0 dB before -1.0 dBTP.
+        # Target delta exceeds peak headroom, so true peak at -4.0 dBTP allows at most +3.0 dB before -1.0 dBTP.
         m = LoudnessMeasurement(integrated_lufs=-24.0, true_peak_dbtp=-4.0)
         self.assertEqual(compute_gain_db(m), 3.0)
 
@@ -78,7 +96,8 @@ class ComputeGainTests(unittest.TestCase):
 
     def test_rounds_to_two_decimal_places(self) -> None:
         m = LoudnessMeasurement(integrated_lufs=-14.333, true_peak_dbtp=None)
-        self.assertEqual(compute_gain_db(m), -1.67)
+        self.assertEqual(compute_gain_db(m), round(loudness.DEFAULT_TARGET_LUFS - (-14.333), 2))
+        self.assertEqual(compute_gain_db(m, target_lufs=-16.0), -1.67)
 
 
 class ParseEbur128Tests(unittest.TestCase):
@@ -205,8 +224,42 @@ class LoudnessScannerTests(unittest.TestCase):
 
         self.assertTrue(done.wait(timeout=3.0))
         self.assertEqual(measured_order, [self.files[0], self.files[2], self.files[1]])
-        self.assertEqual([g for _, g in results], [-4.0, -4.0, -4.0])
+        expected_gain = compute_gain_db(LoudnessMeasurement(-12.0, -1.0))
+        self.assertEqual([g for _, g in results], [expected_gain, expected_gain, expected_gain])
         self.assertIsNotNone(self.cache.get(self.files[2]))
+
+    def test_set_target_lufs_updates_in_flight_and_clamps(self) -> None:
+        started = threading.Event()
+        gate = threading.Event()
+        done = threading.Event()
+        gains: list[float] = []
+
+        def _measure(path: str) -> LoudnessMeasurement:
+            del path
+            started.set()
+            gate.wait(timeout=3.0)
+            return LoudnessMeasurement(-16.0, -8.0)
+
+        def _on_measured(_path: str, _m: LoudnessMeasurement, gain: float) -> None:
+            gains.append(gain)
+            done.set()
+
+        scanner = LoudnessScanner(
+            self.cache,
+            _on_measured,
+            measurer=_measure,
+            target_lufs=-18.0,
+        )
+        self.addCleanup(scanner.stop)
+
+        scanner.enqueue([self.files[0]], priority=True)
+        self.assertTrue(started.wait(timeout=2.0))
+        # Update target above max while scan is in flight -> clamps to -10.0 (+6.0 dB for -16.0 LUFS).
+        scanner.set_target_lufs(-2.0)
+        gate.set()
+
+        self.assertTrue(done.wait(timeout=3.0))
+        self.assertEqual(gains, [6.0])
 
     def test_stop_terminates_inflight_process_and_saves_cache(self) -> None:
         started = threading.Event()
