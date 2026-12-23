@@ -27,6 +27,7 @@ import json
 import math
 import os
 import platform
+import shlex
 import shutil
 import socket
 import subprocess
@@ -76,7 +77,14 @@ SUITE_STATS_CSV = SUITE_DATA_DIR / "DesktopMonitor" / "stats_log.csv"
 
 def load_sync_config() -> dict[str, Any]:
     """Load optional user config from ./sync_config.json or suite data folder."""
-    for path in (BASE_DIR / "sync_config.json", SUITE_DATA_DIR / "sync_config.json"):
+    override = os.environ.get("WIDGET_SYNC_CONFIG")
+    if override is not None:
+        if not override.strip():
+            return {}
+        candidates = (Path(override),)
+    else:
+        candidates = (BASE_DIR / "sync_config.json", SUITE_DATA_DIR / "sync_config.json")
+    for path in candidates:
         if path.is_file():
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
@@ -90,7 +98,9 @@ def load_sync_config() -> dict[str, Any]:
 SYNC_CONFIG: dict[str, Any] = load_sync_config()
 SERVER_PORT: int = int(os.environ.get("WIDGET_SYNC_PORT") or SYNC_CONFIG.get("port") or 8888)
 WIDGET_SYNC_TOKEN: str = (
-    os.environ.get("WIDGET_SYNC_TOKEN") or str(SYNC_CONFIG.get("token") or "")
+    os.environ["WIDGET_SYNC_TOKEN"]
+    if "WIDGET_SYNC_TOKEN" in os.environ
+    else str(SYNC_CONFIG.get("token") or "")
 ).strip()
 
 # Optional widget managers (gracefully degraded if a user didn't install a widget)
@@ -984,7 +994,7 @@ def api_services():
                     "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3",
                     "-o", "StrictHostKeyChecking=accept-new",
                     str(host_cfg["ssh_target"]),
-                    "systemctl is-active " + " ".join(unit_names) + "; true",
+                    "systemctl is-active " + " ".join(shlex.quote(name) for name in unit_names) + "; true",
                 ],
                 capture_output=True, text=True, timeout=5.0, creationflags=creationflags,
             )
@@ -1403,6 +1413,8 @@ def serve_pair_page():
 @app.route("/", defaults={"path": ""})
 @app.route("/<path:path>")
 def serve_web_app(path: str):
+    if path == "api" or path.startswith("api/"):
+        return jsonify({"error": "Not found"}), 404
     if not WEB_DIR.is_dir():
         return "Web app directory not found.", 404
     target = WEB_DIR / path
@@ -1417,8 +1429,10 @@ def run_selftest() -> int:
         print(f"SELFTEST FAIL: missing {WEB_DIR / 'index.html'}", file=sys.stderr)
         return 1
     client = app.test_client()
+    auth_headers = {"Authorization": f"Bearer {WIDGET_SYNC_TOKEN}"} if WIDGET_SYNC_TOKEN else {}
     for route in ("/api/status", "/api/desktop-monitor", "/pair"):
-        resp = client.get(route, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+        headers = auth_headers if route.startswith("/api/") else {}
+        resp = client.get(route, headers=headers, environ_base={"REMOTE_ADDR": "127.0.0.1"})
         if resp.status_code != 200:
             print(f"SELFTEST FAIL: {route} returned {resp.status_code}", file=sys.stderr)
             return 1

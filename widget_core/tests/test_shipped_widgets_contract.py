@@ -242,7 +242,11 @@ for ep in ("/api/status", "/api/desktop-monitor", "/api/todo", "/api/goals", "/a
     codes[ep] = r.status_code
 print("RESULT_JSON:" + json.dumps({"codes": codes, "selftest": sync_server.run_selftest()}))
 """
-        res = _run_probe(code, self.tmp / "companion")
+        res = _run_probe(
+            code,
+            self.tmp / "companion",
+            extra_env={"WIDGET_SYNC_CONFIG": "", "WIDGET_SYNC_TOKEN": ""},
+        )
         self.assertEqual(res["selftest"], 0)
         for ep, code_num in res["codes"].items():
             self.assertEqual(code_num, 200, f"{ep} returned {code_num}")
