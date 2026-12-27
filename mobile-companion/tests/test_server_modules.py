@@ -594,7 +594,7 @@ class DesktopControlTest(unittest.TestCase):
             code_ok, res_ok = desktop_control.restart_service("box1", "app.service", cfg)
         self.assertEqual(code_ok, 200)
         self.assertTrue(res_ok["success"])
-        self.assertIn("sudo -n systemctl restart app.service", mock_run.call_args[0][0][-1])
+        self.assertIn("sudo -n /usr/bin/systemctl restart app.service", mock_run.call_args[0][0][-1])
 
         def fake_heal_ssh(cmd, **kwargs):
             remote_cmd = cmd[-1]

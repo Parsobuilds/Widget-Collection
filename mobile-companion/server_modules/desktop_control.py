@@ -368,7 +368,7 @@ def restart_service(
 
     unit = str(matched["unit"])
     try:
-        rc, _out, err = _run_ssh_command(ssh_target, f"sudo -n systemctl restart {shlex.quote(unit)}")
+        rc, _out, err = _run_ssh_command(ssh_target, f"sudo -n /usr/bin/systemctl restart {shlex.quote(unit)}")
     except Exception as exc:
         return 502, {"success": False, "error": f"SSH restart failed: {exc}"}
 
