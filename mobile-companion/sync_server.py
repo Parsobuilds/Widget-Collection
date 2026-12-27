@@ -1113,7 +1113,7 @@ def _collect_local_services() -> list[dict[str, Any]]:
             "name": str(entry.get("name") or entry_id),
             "healthy": is_up,
             "status_label": "RUNNING" if is_up else "STOPPED",
-            "restartable": entry_id in desktop_control.ALLOWLISTED_WIDGETS,
+            "restartable": entry_id in desktop_control._effective_widget_specs(SYNC_CONFIG),
         })
     return items
 
@@ -1990,8 +1990,15 @@ def api_widget_background():
 
     current.pop("dark_tint", None)
     SUITE_BG_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    new_text = json.dumps(current, indent=2)
+    if SUITE_BG_CONFIG.is_file():
+        try:
+            if SUITE_BG_CONFIG.read_text(encoding="utf-8-sig") != new_text:
+                shutil.copy2(SUITE_BG_CONFIG, SUITE_BG_CONFIG.with_name(SUITE_BG_CONFIG.name + ".bak"))
+        except OSError:
+            pass
     tmp = SUITE_BG_CONFIG.with_suffix(".tmp")
-    tmp.write_text(json.dumps(current, indent=2), encoding="utf-8")
+    tmp.write_text(new_text, encoding="utf-8")
     os.replace(tmp, SUITE_BG_CONFIG)
     return jsonify({"success": True, **current})
 

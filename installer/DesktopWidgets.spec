@@ -68,6 +68,8 @@ companion, companion_exe = widget(
     "CompanionServer", "mobile-companion", "sync_server.py",
     ["flask", "werkzeug", "jinja2", "markupsafe", "itsdangerous", "click",
      "blinker", "segno", "psutil", "pynvml", "todo_manager", "goals_manager",
+     "server_modules", "server_modules.local_models", "server_modules.goals_todo",
+     "server_modules.desktop_control", "server_modules.prep_keepawake",
      "provider_config", "secrets_store", "cache", "models", "usage_monitor",
      "providers", "providers.base", "providers.registry", "providers._t3db",
      "providers.claude_code", "providers.codex",
@@ -81,7 +83,7 @@ companion, companion_exe = widget(
 # libvlc is not bundled: backend.py loads it from the installed 64-bit VLC.
 playing, playing_exe = widget(
     "NowPlaying", "now_playing", "now_playing.py",
-    ["art", "backend", "library", "loudness", "vlc", "widget_core.appearance", "PIL.Image",
+    ["art", "backend", "ipc", "library", "loudness", "vlc", "widget_core.appearance", "PIL.Image",
      "PIL.ImageEnhance", "PIL.ImageFilter"]
     + collect_submodules("mutagen") + WIDGET_CORE_HIDDEN,
     [], BUILD / "now_playing_icon.ico",

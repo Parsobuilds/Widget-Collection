@@ -979,6 +979,18 @@ class UsageMonitorWidget(QtWidgets.QWidget):
             self.update()
         return True
 
+    def _check_external_background(self, *, trigger_update: bool = True) -> bool:
+        cbg = custom_bg_settings()
+        self._last_custom_bg_check = time.monotonic()
+        if cbg == self._custom_bg:
+            return False
+        self._custom_bg = cbg
+        self._blurred = None
+        self._blur_key = None
+        if trigger_update:
+            self.update()
+        return True
+
     def check_external_changes(
         self,
         *,
@@ -991,7 +1003,8 @@ class UsageMonitorWidget(QtWidgets.QWidget):
         self._last_external_check = now
         state_changed = self.sync_external_state(trigger_update=trigger_update)
         cfg_changed = self._check_external_provider_config(trigger_update=trigger_update)
-        return state_changed or cfg_changed
+        bg_changed = self._check_external_background(trigger_update=trigger_update)
+        return state_changed or cfg_changed or bg_changed
 
     def _save_state(self, *, sync_before: bool = True) -> None:
         if sync_before:

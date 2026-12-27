@@ -199,6 +199,49 @@ class UsageMonitorExternalReloadTests(unittest.TestCase):
         self.assertEqual(w.config["favourites"], ["codex:5h"])
         self.assertEqual(w._state_mtime, prev_mtime)
 
+    def test_external_background_change_invalidates_blur_and_updates(self) -> None:
+        bg_path = self.tmp / "DesktopWidgets" / "widget_background.json"
+        img_path = self.tmp / "terminal.png"
+        img_path.write_bytes(b"\x89PNG\r\n\x1a\n")
+        bg_path.write_text(
+            json.dumps({
+                "image_path": str(img_path),
+                "blur_radius": 1.0,
+                "tint_opacity": 0.35,
+                "brightness": 0.85,
+                "saturation": 1.0,
+                "fit_mode": "desktop",
+            }),
+            encoding="utf-8",
+        )
+        with mock.patch.object(self.usage_monitor, "BG_CONFIG_PATH", bg_path):
+            w = self._make_widget()
+            w._blurred = object()
+            w._blur_key = ("old",)
+
+            _bump_write_json(
+                bg_path,
+                {
+                    "image_path": str(img_path),
+                    "blur_radius": 6.0,
+                    "tint_opacity": 0.4,
+                    "brightness": 0.9,
+                    "saturation": 0.95,
+                    "fit_mode": "desktop",
+                },
+            )
+            with mock.patch.object(w, "update") as upd:
+                changed = w.check_external_changes(force=True)
+                self.assertTrue(changed)
+                upd.assert_called_once()
+            self.assertIsNone(w._blurred)
+            self.assertIsNone(w._blur_key)
+            self.assertEqual(w._custom_bg[3], 6.0)
+
+            with mock.patch.object(w, "update") as upd:
+                self.assertFalse(w.check_external_changes(force=True))
+                upd.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
