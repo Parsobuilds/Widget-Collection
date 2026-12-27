@@ -141,8 +141,14 @@ class LocalModelsTest(unittest.TestCase):
 
             self.assertEqual(len(status["hosts"]), 2)
             local_host = status["hosts"][0]
+            self.assertTrue(local_host["online"])
             self.assertEqual(local_host["vram"]["total_mb"], 16384.0)
             self.assertEqual(local_host["vram"]["used_mb"], 6144.0)
+            self.assertEqual(local_host["vram"]["used_gb"], 6.0)
+            self.assertEqual(local_host["vram"]["total_gb"], 16.0)
+            active_names = [m["id"] for m in local_host["active_models"]]
+            self.assertIn("alpha:7b", active_names)
+            self.assertIn("llms/sample-model-q4/sample-model-00001-of-00002", active_names)
 
             ollama_models = local_host["backends"]["ollama"]["models"]
             self.assertEqual(len(ollama_models), 1)
@@ -160,6 +166,48 @@ class LocalModelsTest(unittest.TestCase):
             self.assertTrue(sample["has_mmproj"])
             self.assertTrue(sample["loaded"])
             self.assertTrue(sample["paseo_active"])
+            self.assertEqual(sample["query"], "sample-model-q4/sample-model-00001-of-00002.gguf")
+            emb = next(m for m in llama_models if m["id"] == "embeddings/embed-tiny")
+            self.assertEqual(emb["query"], "embed-tiny.gguf")
+
+    def test_local_alias_and_llama_query_and_embeddings_arg(self) -> None:
+        cfg = self._make_config(vault_root="/vault", runner_script="/runner/run_vault_model.py")
+        cfg["local_models"]["hosts"][0]["id"] = "big_fella"
+        ctrl = local_models.LocalModelController(lambda: cfg)
+        self.assertEqual(ctrl._get_host_cfg("local")["id"], "big_fella")
+        self.assertEqual(ctrl._get_host_cfg("this_pc")["id"], "big_fella")
+
+        llama_cfg = cfg["local_models"]["hosts"][0]["llama_server"]
+        with mock.patch.object(local_models.subprocess, "Popen") as mock_popen:
+            ctrl._load_llama_bg(
+                "big_fella",
+                dict(llama_cfg),
+                {
+                    "id": "llms/sample-dir/model.gguf",
+                    "stem": "model",
+                    "query": "sample-dir/model.gguf",
+                    "path": "/vault/llms/sample-dir/model.gguf",
+                    "category": "llms",
+                },
+            )
+            argv_llm = mock_popen.call_args[0][0]
+            self.assertEqual(argv_llm[2], "sample-dir/model.gguf")
+            self.assertNotIn("--embeddings", argv_llm)
+
+            ctrl._load_llama_bg(
+                "big_fella",
+                dict(llama_cfg),
+                {
+                    "id": "embeddings/embed-tiny",
+                    "stem": "embed-tiny",
+                    "query": "embed-tiny.gguf",
+                    "path": "/vault/embeddings/embed-tiny.gguf",
+                    "category": "embeddings",
+                },
+            )
+            argv_emb = mock_popen.call_args[0][0]
+            self.assertEqual(argv_emb[2], "embed-tiny.gguf")
+            self.assertIn("--embeddings", argv_emb)
 
     def test_vault_unreachable_does_not_crash(self) -> None:
         cfg = self._make_config(vault_root="/nonexistent/unreachable/vault/path")
@@ -376,6 +424,8 @@ class GoalsTodoTest(unittest.TestCase):
             self.assertEqual(payload["count"], 2)
             self.assertEqual(payload["todays_focus"]["goal_id"], gid)
             self.assertEqual(payload["todays_focus"]["step_number"], 2)
+            self.assertEqual(payload["today_focus"]["title"], "Ship Companion")
+            self.assertEqual(payload["today_focus"]["text"], "Ship Companion \u00b7 Write tests")
             self.assertEqual(payload["goals"][0]["progress_pct"], 50)
             self.assertFalse(payload["goals"][0]["is_stale"])
 
@@ -412,6 +462,25 @@ class GoalsTodoTest(unittest.TestCase):
             self.assertEqual(c_undo, 200)
             self.assertTrue(r_undo["undone"])
             self.assertEqual(gmgr.get_goal(gid).status, "active")
+
+    def test_priority_label_coercion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            gmgr = GoalsManager(str(Path(tmp) / "Goals.json"), str(Path(tmp) / "Goals.json.bak"))
+            c_lbl, added_lbl = goals_todo.add_goal(gmgr, {"title": "Priority label test", "priority": "high"})
+            self.assertEqual(c_lbl, 201)
+            self.assertEqual(added_lbl["goal"]["priority"], 1)
+            gid = added_lbl["goal"]["id"]
+
+            c_upd_med, r_upd_med = goals_todo.update_goal_fields(gmgr, gid, {"priority": "medium"})
+            self.assertEqual(c_upd_med, 200)
+            self.assertEqual(r_upd_med["goal"]["priority"], 3)
+
+            c_upd_low, r_upd_low = goals_todo.update_goal_fields(gmgr, gid, {"priority": "low"})
+            self.assertEqual(c_upd_low, 200)
+            self.assertEqual(r_upd_low["goal"]["priority"], 5)
+
+            c_bad, _ = goals_todo.add_goal(gmgr, {"title": "Bad priority", "priority": "urgent"})
+            self.assertEqual(c_bad, 400)
 
     def test_todo_mutations(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -5,6 +5,33 @@ from typing import Any, Optional
 
 STALE_AFTER_DAYS = 5
 
+_PRIORITY_LABELS: dict[str, int] = {
+    "high": 1,
+    "medium": 3,
+    "med": 3,
+    "normal": 3,
+    "low": 5,
+}
+
+
+def _coerce_priority(raw: Any, default: int = 3) -> int:
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, bool):
+        raise ValueError("Invalid priority")
+    if isinstance(raw, str):
+        s = raw.strip().lower()
+        if not s:
+            return default
+        if s in _PRIORITY_LABELS:
+            return _PRIORITY_LABELS[s]
+        val = int(s)
+    else:
+        val = int(raw)
+    if not 1 <= val <= 5:
+        raise ValueError("Priority must be between 1 and 5")
+    return val
+
 
 def _parse_iso_date(value: Any) -> Optional[datetime.date]:
     if not value:
@@ -161,10 +188,19 @@ def serialize_goals_payload(gmgr: Any, include_done: bool = False) -> dict[str, 
         )
     )
     out = [serialize_goal(g, today=today) for g in visible]
+    focus = _compute_todays_focus(gmgr, all_goals)
     return {
         "goals": out,
         "count": len(out),
-        "todays_focus": _compute_todays_focus(gmgr, all_goals),
+        "todays_focus": focus,
+        "today_focus": (
+            {
+                "title": focus["goal_title"],
+                "text": f"{focus['goal_title']} \u00b7 {focus['step_text']}",
+            }
+            if focus
+            else None
+        ),
     }
 
 
@@ -233,7 +269,7 @@ def add_goal(gmgr: Any, data: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         review_dates = None
 
     try:
-        priority = int(data.get("priority", 3))
+        priority = _coerce_priority(data.get("priority", 3))
     except (TypeError, ValueError):
         return 400, {"error": "Invalid priority"}
 
@@ -277,6 +313,10 @@ def update_goal_fields(gmgr: Any, goal_id: str, fields: dict[str, Any]) -> tuple
                 field_name = "end"
             elif field_name == "target":
                 field_name = "measurable"
+            elif field_name == "priority":
+                val = str(_coerce_priority(raw_val))
+                updated = gmgr.set_field(gid, field_name, val)
+                continue
             if field_name.lower().replace("_", "-") == "review-dates" and isinstance(raw_val, list):
                 val = ", ".join(str(v).strip() for v in raw_val if str(v).strip())
             else:

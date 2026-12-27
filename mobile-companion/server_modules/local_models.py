@@ -212,10 +212,12 @@ def _scan_vault_ggufs(vault_root: str) -> list[dict[str, Any]]:
                 if parent.resolve() != sub.resolve():
                     display_name = f"{parent.name} / {gguf.stem}" if gguf.stem.lower() != parent.name.lower() else parent.name
 
+                query = f"{parent.name}/{gguf.name}" if parent.resolve() != sub.resolve() else gguf.name
                 found.append({
                     "id": rel_stem,
                     "stem": gguf.stem,
                     "name": display_name,
+                    "query": query,
                     "category": category,
                     "path": str(gguf),
                     "size_gb": round(total_bytes / _GIB, 2),
@@ -261,6 +263,10 @@ class LocalModelController:
         for h in self._hosts_config():
             if str(h.get("id")) == str(host_id):
                 return h
+        if str(host_id or "").strip().lower() in ("local", "this_pc"):
+            for h in self._hosts_config():
+                if h.get("is_local"):
+                    return h
         return None
 
     def get_local_host_id(self) -> str:
@@ -334,7 +340,14 @@ class LocalModelController:
                         total_mb = round(float(v_total) * 1024.0, 1)
                         free_mb = round(max(0.0, total_mb - used_mb), 1)
                         pct = round((used_mb / total_mb) * 100.0, 1)
-                        return {"used_mb": used_mb, "total_mb": total_mb, "free_mb": free_mb, "pct": pct}
+                        return {
+                            "used_mb": used_mb,
+                            "total_mb": total_mb,
+                            "free_mb": free_mb,
+                            "used_gb": round(used_mb / 1024.0, 2),
+                            "total_gb": round(total_mb / 1024.0, 1),
+                            "pct": pct,
+                        }
             except Exception:
                 pass
 
@@ -354,14 +367,35 @@ class LocalModelController:
                         total_mb = round(float(parts[1]), 1)
                         free_mb = round(max(0.0, total_mb - used_mb), 1)
                         pct = round((used_mb / total_mb) * 100.0, 1) if total_mb > 0 else 0.0
-                        return {"used_mb": used_mb, "total_mb": total_mb, "free_mb": free_mb, "pct": pct}
+                        return {
+                            "used_mb": used_mb,
+                            "total_mb": total_mb,
+                            "free_mb": free_mb,
+                            "used_gb": round(used_mb / 1024.0, 2),
+                            "total_gb": round(total_mb / 1024.0, 1),
+                            "pct": pct,
+                        }
             except Exception:
                 pass
 
         if fallback_gb is not None and float(fallback_gb) > 0:
             total_mb = round(float(fallback_gb) * 1024.0, 1)
-            return {"used_mb": 0.0, "total_mb": total_mb, "free_mb": total_mb, "pct": 0.0}
-        return {"used_mb": None, "total_mb": None, "free_mb": None, "pct": None}
+            return {
+                "used_mb": 0.0,
+                "total_mb": total_mb,
+                "free_mb": total_mb,
+                "used_gb": 0.0,
+                "total_gb": round(total_mb / 1024.0, 1),
+                "pct": 0.0,
+            }
+        return {
+            "used_mb": None,
+            "total_mb": None,
+            "free_mb": None,
+            "used_gb": None,
+            "total_gb": None,
+            "pct": None,
+        }
 
     def _get_host_vram(
         self,
@@ -394,16 +428,37 @@ class LocalModelController:
                     total_mb = round(float(v_total) * 1024.0, 1)
                     free_mb = round(max(0.0, total_mb - used_mb), 1)
                     pct = round((used_mb / total_mb) * 100.0, 1)
-                    return {"used_mb": used_mb, "total_mb": total_mb, "free_mb": free_mb, "pct": pct}
+                    return {
+                        "used_mb": used_mb,
+                        "total_mb": total_mb,
+                        "free_mb": free_mb,
+                        "used_gb": round(used_mb / 1024.0, 2),
+                        "total_gb": round(total_mb / 1024.0, 1),
+                        "pct": pct,
+                    }
 
         if fallback_gb is not None and float(fallback_gb) > 0:
             total_mb = round(float(fallback_gb) * 1024.0, 1)
             used_mb = round(min(total_mb, loaded_vram_gb_sum * 1024.0), 1)
             free_mb = round(max(0.0, total_mb - used_mb), 1)
             pct = round((used_mb / total_mb) * 100.0, 1) if total_mb > 0 else 0.0
-            return {"used_mb": used_mb, "total_mb": total_mb, "free_mb": free_mb, "pct": pct}
+            return {
+                "used_mb": used_mb,
+                "total_mb": total_mb,
+                "free_mb": free_mb,
+                "used_gb": round(used_mb / 1024.0, 2),
+                "total_gb": round(total_mb / 1024.0, 1),
+                "pct": pct,
+            }
 
-        return {"used_mb": None, "total_mb": None, "free_mb": None, "pct": None}
+        return {
+            "used_mb": None,
+            "total_mb": None,
+            "free_mb": None,
+            "used_gb": None,
+            "total_gb": None,
+            "pct": None,
+        }
 
     def _discover_ollama(self, host_cfg: dict[str, Any]) -> dict[str, Any]:
         host_id = str(host_cfg["id"])
@@ -615,6 +670,7 @@ class LocalModelController:
             models.append({
                 "id": mid,
                 "name": entry["name"],
+                "query": entry.get("query", entry["stem"]),
                 "backend": "llama_server",
                 "host_id": host_id,
                 "loaded": is_loaded,
@@ -666,16 +722,28 @@ class LocalModelController:
         for host_cfg in self._hosts_config():
             ollama_info = self._discover_ollama(host_cfg)
             llama_info = self._discover_llama_server(host_cfg, refresh_vault=refresh_vault)
-            loaded_vram_sum = sum(
-                float(m.get("vram_gb") or 0.0)
-                for m in (ollama_info["models"] + llama_info["models"])
+            all_models = ollama_info["models"] + llama_info["models"]
+            active_models = [
+                {
+                    "id": m["id"],
+                    "name": m["name"],
+                    "backend": m["backend"],
+                    "vram_gb": m.get("vram_gb", 0.0),
+                    "loaded": True,
+                    "paseo_active": bool(m.get("paseo_active")),
+                }
+                for m in all_models
                 if m.get("loaded")
-            )
+            ]
+            loaded_vram_sum = sum(float(m.get("vram_gb") or 0.0) for m in active_models)
             vram = self._get_host_vram(host_cfg, loaded_vram_gb_sum=loaded_vram_sum)
+            is_local = bool(host_cfg.get("is_local", False))
             hosts_out.append({
                 "id": str(host_cfg["id"]),
                 "label": str(host_cfg.get("label") or host_cfg["id"]),
-                "is_local": bool(host_cfg.get("is_local", False)),
+                "is_local": is_local,
+                "online": bool(ollama_info["online"] or llama_info["online"] or is_local),
+                "active_models": active_models,
                 "vram": vram,
                 "backends": {
                     "ollama": ollama_info,
@@ -779,7 +847,9 @@ class LocalModelController:
         runner = str(llama_cfg.get("runner_script") or "").strip()
         py_exe = str(llama_cfg.get("python_exe") or "").strip() or sys.executable
         default_args = [str(a) for a in (llama_cfg.get("default_args") or [])]
-        target_arg = str(model_entry.get("path") or model_entry.get("stem") or model_id)
+        if model_entry.get("category") == "embeddings" and "--embeddings" not in default_args:
+            default_args.append("--embeddings")
+        target_arg = str(model_entry.get("query") or model_entry.get("stem") or model_id)
         argv = [py_exe, runner, target_arg, *default_args]
         try:
             subprocess.Popen(argv, **_detached_popen_kwargs())
