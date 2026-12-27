@@ -1,2 +1,28 @@
-<TextView xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/day"
- android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:gravity="center" android:textSize="13sp" android:textColor="#D0D7E3" android:fontFamily="sans-serif-medium"/>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/day_cell"
+    android:layout_width="0dp"
+    android:layout_weight="1"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:gravity="center"
+    android:paddingTop="2dp"
+    android:paddingBottom="2dp">
+    <TextView
+        android:id="@+id/day"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:textSize="12sp"
+        android:lineSpacingMultiplier="0.92"
+        android:includeFontPadding="false"
+        android:textColor="#D0D7E3"
+        android:fontFamily="sans-serif-medium"/>
+    <ImageView
+        android:id="@+id/dot"
+        android:layout_width="4dp"
+        android:layout_height="4dp"
+        android:layout_marginTop="2dp"
+        android:src="@drawable/agenda_dot"
+        android:visibility="invisible"
+        android:importantForAccessibility="no"/>
+</LinearLayout>
