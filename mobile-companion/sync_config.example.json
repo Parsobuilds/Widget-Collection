@@ -2,6 +2,27 @@
   "port": 8888,
   "token": "",
   "allowed_hostnames": [],
+  "wallpaper_dirs": [
+    "/path/to/wallpapers"
+  ],
+  "keepawake_script": "/path/to/keep_awake.ps1",
+  "prep": {
+    "obs_min_free_vram_mb": 4096
+  },
+  "desktop_widgets": {
+    "DesktopMonitor": {
+      "exe": "/path/to/DesktopMonitor.exe"
+    },
+    "TodoWidget": {
+      "exe": "/path/to/TodoWidget.exe"
+    },
+    "UsageMonitor": {
+      "exe": "/path/to/UsageMonitor.exe"
+    },
+    "NowPlaying": {
+      "exe": "/path/to/NowPlaying.exe"
+    }
+  },
   "local_services": [
     {
       "id": "DesktopMonitor",
@@ -17,18 +38,71 @@
       "id": "UsageMonitor",
       "name": "Usage Monitor",
       "match": "usagemonitor"
+    },
+    {
+      "id": "NowPlaying",
+      "name": "Now Playing",
+      "match": "nowplaying"
     }
   ],
+  "local_models": {
+    "hosts": [
+      {
+        "id": "local",
+        "label": "This PC",
+        "is_local": true,
+        "vram_gb": 16,
+        "ollama": {
+          "enabled": true,
+          "base_url": "http://127.0.0.1:11434",
+          "paseo_lane": false
+        },
+        "llama_server": {
+          "enabled": false,
+          "base_url": "http://127.0.0.1:8080",
+          "vault_root": "/path/to/gguf-vault",
+          "runner_script": "/path/to/run_llama_server.py",
+          "default_args": [
+            "--port",
+            "8080"
+          ],
+          "paseo_lane": false
+        }
+      },
+      {
+        "id": "homelab",
+        "label": "Homelab GPU",
+        "is_local": false,
+        "ssh_target": "user@homelab.local",
+        "ollama_service": "ollama.service",
+        "vram_gb": 12,
+        "ollama": {
+          "enabled": true,
+          "base_url": "http://homelab.local:11434",
+          "auto_start_on_load": true,
+          "paseo_lane": false
+        },
+        "llama_server": {
+          "enabled": false
+        }
+      }
+    ]
+  },
   "remote_hosts": [
     {
       "id": "homelab",
       "name": "homelab",
-      "ssh_target": "user@192.168.1.50",
+      "ssh_target": "user@homelab.local",
       "services": [
         {
           "unit": "docker.service",
           "name": "Docker",
           "restartable": false
+        },
+        {
+          "unit": "ollama.service",
+          "name": "Ollama",
+          "restartable": true
         }
       ]
     }

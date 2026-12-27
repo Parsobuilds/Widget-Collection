@@ -3,7 +3,7 @@
   "appName": "Desktop Widgets",
   "webDir": "www",
   "android": {
-    "backgroundColor": "#0a0d13",
+    "backgroundColor": "#101218",
     "allowMixedContent": true
   },
   "server": {

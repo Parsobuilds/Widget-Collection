@@ -1,4 +1,25 @@
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="32dp" android:gravity="center_vertical">
- <TextView android:id="@+id/when" android:layout_width="64dp" android:layout_height="wrap_content" android:textColor="#F59A63" android:textSize="13sp" android:maxLines="1"/>
- <TextView android:id="@+id/title" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:textColor="#F4F7FB" android:textSize="14sp" android:ellipsize="end" android:maxLines="1"/>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/event_row"
+    android:layout_width="match_parent"
+    android:layout_height="28dp"
+    android:orientation="horizontal"
+    android:gravity="center_vertical">
+    <TextView
+        android:id="@+id/when"
+        android:layout_width="64dp"
+        android:layout_height="wrap_content"
+        android:paddingRight="4dp"
+        android:textColor="#F59A63"
+        android:textSize="12.5sp"
+        android:fontFamily="sans-serif-medium"
+        android:maxLines="1"/>
+    <TextView
+        android:id="@+id/title"
+        android:layout_width="0dp"
+        android:layout_weight="1"
+        android:layout_height="wrap_content"
+        android:textColor="#F4F7FB"
+        android:textSize="13.5sp"
+        android:ellipsize="end"
+        android:maxLines="1"/>
 </LinearLayout>

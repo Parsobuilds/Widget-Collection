@@ -34,6 +34,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -52,9 +54,11 @@ TODO_APP_DIR = REPO_ROOT / "todo-widget" / "app"
 DESKTOP_MONITOR_DIR = REPO_ROOT / "desktop-monitor"
 USAGE_MONITOR_DIR = REPO_ROOT / "usage-monitor"
 
-for candidate in (REPO_ROOT, TODO_APP_DIR, DESKTOP_MONITOR_DIR, USAGE_MONITOR_DIR):
+for candidate in (BASE_DIR, REPO_ROOT, TODO_APP_DIR, DESKTOP_MONITOR_DIR, USAGE_MONITOR_DIR):
     if candidate.is_dir() and str(candidate) not in sys.path:
         sys.path.insert(0, str(candidate))
+
+from server_modules import desktop_control, goals_todo, local_models, prep_keepawake  # noqa: E402
 
 
 def get_suite_data_dir() -> Path:
@@ -308,6 +312,20 @@ def handle_options(_path: str):
     return "", 204
 
 
+def _require_configured_token():
+    if not WIDGET_SYNC_TOKEN:
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "error": "Set a companion server token before running host control actions.",
+                }
+            ),
+            403,
+        )
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Cross-Platform Local Hardware Poller
 # ---------------------------------------------------------------------------
@@ -326,6 +344,8 @@ class HardwarePoller(threading.Thread):
         self._ram_type = "System Physical Memory"
         self._disk_media_types: dict[str, str] = {}
         self._nvml_handle = None
+        self._prev_disk_io: Optional[dict[str, tuple[int, int]]] = None
+        self._prev_disk_io_ts: Optional[float] = None
 
         psutil.cpu_percent(interval=None)
         self._prime_hardware_specs()
@@ -484,6 +504,53 @@ class HardwarePoller(threading.Thread):
                 pass
         return ""
 
+    def _sample_disk_io(self) -> list[dict[str, Any]]:
+        try:
+            counters = psutil.disk_io_counters(perdisk=True) or {}
+        except Exception:
+            return []
+        if not isinstance(counters, dict) or not counters:
+            return []
+        now = time.monotonic()
+        current: dict[str, tuple[int, int]] = {}
+        for name, c in counters.items():
+            try:
+                current[str(name)] = (int(c.read_bytes), int(c.write_bytes))
+            except Exception:
+                continue
+        prev = self._prev_disk_io
+        prev_ts = self._prev_disk_io_ts
+        self._prev_disk_io = current
+        self._prev_disk_io_ts = now
+
+        if prev is None or prev_ts is None:
+            return [
+                {"drive": name, "read_mb_s": 0.0, "write_mb_s": 0.0}
+                for name in sorted(current)
+            ]
+        dt = now - prev_ts
+        if dt <= 0:
+            return [
+                {"drive": name, "read_mb_s": 0.0, "write_mb_s": 0.0}
+                for name in sorted(current)
+            ]
+
+        mib = 1024.0 * 1024.0
+        rows: list[dict[str, Any]] = []
+        for name in sorted(current):
+            r_now, w_now = current[name]
+            if name in prev:
+                r_prev, w_prev = prev[name]
+                dr = max(0, r_now - r_prev)
+                dw = max(0, w_now - w_prev)
+                r_rate = round((dr / mib) / dt, 2)
+                w_rate = round((dw / mib) / dt, 2)
+            else:
+                r_rate = 0.0
+                w_rate = 0.0
+            rows.append({"drive": name, "read_mb_s": r_rate, "write_mb_s": w_rate})
+        return rows
+
     def poll_cycle(self) -> None:
         gib = 1024.0 ** 3
         cpu_load = round(psutil.cpu_percent(interval=None), 1)
@@ -561,6 +628,7 @@ class HardwarePoller(threading.Thread):
             except Exception:
                 continue
 
+        disk_io = self._sample_disk_io()
         snap = {
             "online": True,
             "host": socket.gethostname(),
@@ -578,6 +646,7 @@ class HardwarePoller(threading.Thread):
             "ram_pct": ram_pct,
             "ram_type": self._ram_type,
             "disks": disks,
+            "disk_io": disk_io,
         }
         with self.lock:
             self.latest_snapshot = snap
@@ -586,6 +655,7 @@ class HardwarePoller(threading.Thread):
                 "cpu_load": cpu_load,
                 "cpu_temp": cpu_temp,
                 "gpu_load": gpu_load,
+                "gpu_temp": gpu_temp,
                 "ram_pct": ram_pct,
             })
             if len(self.history) > 30:
@@ -844,6 +914,7 @@ def _collect_remote_host(host_cfg: dict[str, Any], force: bool = False) -> dict[
                 "cpu_load": snap.get("cpu_load"),
                 "cpu_temp": snap.get("cpu_temp"),
                 "gpu_load": snap.get("gpu_load"),
+                "gpu_temp": snap.get("gpu_temp"),
                 "ram_pct": snap.get("ram_pct"),
             })
             if len(hist) > 30:
@@ -868,6 +939,7 @@ def _collect_remote_host(host_cfg: dict[str, Any], force: bool = False) -> dict[
 # ---------------------------------------------------------------------------
 
 _poller: Optional[HardwarePoller] = None
+_local_model_controller: Optional[local_models.LocalModelController] = None
 
 
 def get_poller() -> HardwarePoller:
@@ -876,6 +948,26 @@ def get_poller() -> HardwarePoller:
         _poller = HardwarePoller(interval=2.0)
         _poller.start()
     return _poller
+
+
+def _get_remote_snapshot(host_id: Optional[str] = None) -> Any:
+    """Return cached remote host snapshot(s) without blocking on SSH."""
+    with _remote_cache_lock:
+        if host_id is not None:
+            cached = _remote_cache.get(str(host_id))
+            return dict(cached[1]) if cached else None
+        return {hid: dict(entry[1]) for hid, entry in _remote_cache.items()}
+
+
+def get_local_model_controller() -> local_models.LocalModelController:
+    global _local_model_controller
+    if _local_model_controller is None:
+        _local_model_controller = local_models.LocalModelController(
+            config_getter=lambda: SYNC_CONFIG,
+            hardware_poller_getter=lambda: _poller,
+            remote_hosts_getter=_get_remote_snapshot,
+        )
+    return _local_model_controller
 
 
 # ---------------------------------------------------------------------------
@@ -903,16 +995,55 @@ def api_status():
     })
 
 
+def _normalize_mount(mount: str) -> str:
+    raw = str(mount or "").strip()
+    stripped = raw.rstrip("/\\").lower()
+    return stripped or raw.lower()
+
+
 @app.route("/api/desktop-monitor", methods=["GET"])
 def api_desktop_monitor():
     poller = get_poller()
     data = poller.get_snapshot()
+    dm_cfg = desktop_control.desktop_monitor_config_get()
+    hidden = {_normalize_mount(m) for m in (dm_cfg.get("hidden_drives") or []) if str(m).strip()}
+    if hidden:
+        data["disks"] = [
+            d for d in (data.get("disks") or [])
+            if _normalize_mount(str(d.get("mount") or "")) not in hidden
+        ]
+    data.setdefault("disk_io", [])
+    data["log_recording"] = dm_cfg["log_recording"]
+    data["disk_alert_enabled"] = dm_cfg["disk_alert_enabled"]
+    data["disk_alert_gb"] = dm_cfg["disk_alert_gb"]
+    data["show_disk_io"] = dm_cfg["show_disk_io"]
     ips = get_network_ips()
     data["lan_ip"] = ips.get("lan")
     data["tailscale_ip"] = ips.get("tailscale")
     data["processes"] = get_top_processes(30)
     data["stats_log"] = poller.get_history()
     return jsonify(data)
+
+
+@app.route("/api/desktop-monitor/recording", methods=["POST"])
+def api_desktop_monitor_recording():
+    blocked = _require_configured_token()
+    if blocked is not None:
+        return blocked
+    req = request.get_json(silent=True) or {}
+    if "enabled" not in req:
+        return jsonify({"success": False, "error": "Missing enabled"}), 400
+    code, payload = desktop_control.desktop_monitor_set_recording(bool(req["enabled"]))
+    return jsonify(payload), code
+
+
+@app.route("/api/desktop-monitor/snapshot", methods=["POST"])
+def api_desktop_monitor_snapshot():
+    blocked = _require_configured_token()
+    if blocked is not None:
+        return blocked
+    code, payload = desktop_control.desktop_monitor_snapshot_now(get_poller().get_snapshot())
+    return jsonify(payload), code
 
 
 @app.route("/api/remote-monitor/<host_id>", methods=["GET"])
@@ -954,6 +1085,7 @@ def _collect_local_services() -> list[dict[str, Any]]:
         {"id": "DesktopMonitor", "name": "Desktop Monitor", "match": "desktopmonitor"},
         {"id": "TodoWidget", "name": "To-Do Widget", "match": "todowidget"},
         {"id": "UsageMonitor", "name": "Usage Monitor", "match": "usagemonitor"},
+        {"id": "NowPlaying", "name": "Now Playing", "match": "nowplaying"},
     ]
     running_cmds: list[str] = []
     for proc in psutil.process_iter(["name", "cmdline"]):
@@ -966,14 +1098,22 @@ def _collect_local_services() -> list[dict[str, Any]]:
 
     items: list[dict[str, Any]] = []
     for entry in entries:
+        entry_id = str(entry.get("id") or entry.get("name"))
         token = str(entry.get("match") or entry.get("name") or "").lower()
-        is_up = bool(token and any(token in cmd for cmd in running_cmds))
+        token_compact = token.replace("_", "")
+        is_up = bool(
+            token
+            and any(
+                (token in cmd) or (token_compact and token_compact in cmd.replace("_", ""))
+                for cmd in running_cmds
+            )
+        )
         items.append({
-            "id": str(entry.get("id") or entry.get("name")),
-            "name": str(entry.get("name") or entry.get("id")),
+            "id": entry_id,
+            "name": str(entry.get("name") or entry_id),
             "healthy": is_up,
             "status_label": "RUNNING" if is_up else "STOPPED",
-            "restartable": False,
+            "restartable": entry_id in desktop_control.ALLOWLISTED_WIDGETS,
         })
     return items
 
@@ -1036,6 +1176,341 @@ def api_services():
         "remotes": remotes_payload,
         "checked_at": datetime.datetime.now().isoformat(),
     })
+
+
+@app.route("/api/services/restart", methods=["POST"])
+def api_services_restart():
+    blocked = _require_configured_token()
+    if blocked is not None:
+        return blocked
+    req = request.get_json(silent=True) or {}
+    host_id = str(req.get("host_id") or "local")
+    service = str(req.get("service") or req.get("unit") or "")
+    code, payload = desktop_control.restart_service(host_id, service, SYNC_CONFIG)
+    return jsonify(payload), code
+
+
+@app.route("/api/services/heal", methods=["POST"])
+def api_services_heal():
+    blocked = _require_configured_token()
+    if blocked is not None:
+        return blocked
+    req = request.get_json(silent=True) or {}
+    host_id = str(req.get("host_id") or "local")
+    code, payload = desktop_control.heal_services(host_id, SYNC_CONFIG)
+    return jsonify(payload), code
+
+
+# ---------------------------------------------------------------------------
+# Local Models, Prep Modes & Keep-Awake Routes
+# ---------------------------------------------------------------------------
+
+@app.route("/api/local-models", methods=["GET"])
+def api_local_models_status():
+    refresh = request.args.get("refresh", "false").lower() == "true"
+    return jsonify(get_local_model_controller().get_status(refresh_vault=refresh))
+
+
+@app.route("/api/local-models/toggle", methods=["POST"])
+def api_local_models_toggle():
+    blocked = _require_configured_token()
+    if blocked is not None:
+        return blocked
+    req = request.get_json(silent=True) or {}
+    code, payload = get_local_model_controller().toggle_model(
+        host_id=str(req.get("host_id") or ""),
+        backend=str(req.get("backend") or ""),
+        model_id=str(req.get("model_id") or ""),
+        action=str(req.get("action") or ""),
+        force_swap=bool(req.get("force_swap", False)),
+        confirm_paseo=bool(req.get("confirm_paseo", False)),
+    )
+    return jsonify(payload), code
+
+
+@app.route("/api/local-models/daemon", methods=["POST"])
+def api_local_models_daemon():
+    blocked = _require_configured_token()
+    if blocked is not None:
+        return blocked
+    req = request.get_json(silent=True) or {}
+    code, payload = get_local_model_controller().toggle_daemon(
+        host_id=str(req.get("host_id") or ""),
+        backend=str(req.get("backend") or ""),
+        action=str(req.get("action") or ""),
+        confirm_paseo=bool(req.get("confirm_paseo", False)),
+    )
+    return jsonify(payload), code
+
+
+@app.route("/api/local-models/unload-all", methods=["POST"])
+def api_local_models_unload_all():
+    blocked = _require_configured_token()
+    if blocked is not None:
+        return blocked
+    req = request.get_json(silent=True) or {}
+    host_id = str(req.get("host_id") or "local")
+    include_llama = bool(req.get("include_llama", True))
+    result = get_local_model_controller().unload_all_host(host_id, include_llama=include_llama)
+    return jsonify(result), 200
+
+
+@app.route("/api/prep/gaming", methods=["POST"])
+def api_prep_gaming():
+    blocked = _require_configured_token()
+    if blocked is not None:
+        return blocked
+    code, payload = prep_keepawake.prep_for_mode("gaming", get_local_model_controller(), SYNC_CONFIG)
+    return jsonify(payload), code
+
+
+@app.route("/api/prep/obs", methods=["POST"])
+def api_prep_obs():
+    blocked = _require_configured_token()
+    if blocked is not None:
+        return blocked
+    req = request.get_json(silent=True) or {}
+    stop_llama = bool(req.get("stop_llama", False))
+    raw_min = req.get("min_free_mb")
+    min_free_mb: Optional[int] = None
+    if raw_min is not None:
+        if isinstance(raw_min, bool):
+            return jsonify({"success": False, "error": "Invalid min_free_mb"}), 400
+        try:
+            min_free_mb = int(raw_min)
+        except (TypeError, ValueError):
+            return jsonify({"success": False, "error": "Invalid min_free_mb"}), 400
+    code, payload = prep_keepawake.prep_for_mode(
+        "obs",
+        get_local_model_controller(),
+        SYNC_CONFIG,
+        stop_llama=stop_llama,
+        min_free_mb=min_free_mb,
+    )
+    return jsonify(payload), code
+
+
+@app.route("/api/keepawake", methods=["GET"])
+def api_keepawake_get():
+    return jsonify(prep_keepawake.get_keepawake_status(SYNC_CONFIG))
+
+
+@app.route("/api/keepawake", methods=["POST"])
+def api_keepawake_set():
+    blocked = _require_configured_token()
+    if blocked is not None:
+        return blocked
+    req = request.get_json(silent=True) or {}
+    if "enabled" not in req:
+        return jsonify({"success": False, "error": "Missing enabled"}), 400
+    code, payload = prep_keepawake.set_keepawake(bool(req["enabled"]), SYNC_CONFIG)
+    return jsonify(payload), code
+
+
+# ---------------------------------------------------------------------------
+# Now Playing IPC Proxy Routes
+# ---------------------------------------------------------------------------
+
+NOW_PLAYING_ALLOWED_ACTIONS: frozenset[str] = frozenset({
+    "toggle_play",
+    "play",
+    "pause",
+    "next",
+    "prev",
+    "seek",
+    "seek_relative",
+    "set_volume",
+    "set_shuffle",
+    "set_loop_mode",
+    "set_normalize_volume",
+    "set_target_lufs",
+    "play_default_folder",
+})
+
+
+def _read_now_playing_ipc() -> Optional[tuple[str, int, str]]:
+    ipc_path = SUITE_DATA_DIR / "NowPlaying" / "ipc.json"
+    if not ipc_path.is_file():
+        return None
+    try:
+        data = json.loads(ipc_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    host = str(data.get("host") or "").strip()
+    if host != "127.0.0.1":
+        return None
+    raw_port = data.get("port")
+    if isinstance(raw_port, bool):
+        return None
+    try:
+        port = int(raw_port)
+    except (TypeError, ValueError):
+        return None
+    if not (1 <= port <= 65535):
+        return None
+    token = str(data.get("token") or "").strip()
+    if not token:
+        return None
+    return host, port, token
+
+
+@app.route("/api/now-playing", methods=["GET"])
+def api_now_playing_state():
+    ipc = _read_now_playing_ipc()
+    if ipc is None:
+        return jsonify({"available": False, "status": "offline"}), 200
+    host, port, token = ipc
+    req = urllib.request.Request(
+        f"http://{host}:{port}/state",
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            state = json.loads(raw)
+            if not isinstance(state, dict):
+                return jsonify({"available": False, "status": "offline"}), 200
+            return jsonify({"available": True, **state}), 200
+    except Exception:
+        return jsonify({"available": False, "status": "offline"}), 200
+
+
+@app.route("/api/now-playing/art", methods=["GET"])
+def api_now_playing_art():
+    ipc = _read_now_playing_ipc()
+    if ipc is None:
+        return jsonify({"available": False, "error": "Now Playing offline"}), 404
+    host, port, token = ipc
+    headers = {"Authorization": f"Bearer {token}"}
+    inm = request.headers.get("If-None-Match")
+    if inm:
+        headers["If-None-Match"] = inm
+    req = urllib.request.Request(f"http://{host}:{port}/art", headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            body = resp.read()
+            ctype = resp.headers.get("Content-Type") or "image/jpeg"
+            resp_headers: dict[str, str] = {}
+            etag = resp.headers.get("ETag")
+            if etag:
+                resp_headers["ETag"] = etag
+            return Response(body, status=200, mimetype=ctype, headers=resp_headers)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 304:
+            resp_headers = {}
+            etag = exc.headers.get("ETag") if exc.headers else None
+            if etag:
+                resp_headers["ETag"] = etag
+            return Response("", status=304, headers=resp_headers)
+        return jsonify({"available": False, "error": "Artwork unavailable"}), 404
+    except Exception:
+        return jsonify({"available": False, "error": "Artwork unavailable"}), 404
+
+
+@app.route("/api/now-playing/command", methods=["POST"])
+def api_now_playing_command():
+    blocked = _require_configured_token()
+    if blocked is not None:
+        return blocked
+    body = request.get_json(silent=True) or {}
+    action = str(body.get("action") or "").strip()
+    if action not in NOW_PLAYING_ALLOWED_ACTIONS:
+        return jsonify({"ok": False, "error": f"Action not allowed: {action}"}), 400
+    ipc = _read_now_playing_ipc()
+    if ipc is None:
+        return jsonify({"ok": False, "available": False, "error": "Now Playing offline"}), 503
+    host, port, token = ipc
+    encoded = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(
+        f"http://{host}:{port}/command",
+        data=encoded,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=3.0) as resp:
+            status = getattr(resp, "status", 200)
+            raw = resp.read().decode("utf-8", errors="replace").strip()
+            parsed = json.loads(raw) if raw else {"ok": True}
+            if not isinstance(parsed, dict):
+                parsed = {"ok": True, "data": parsed}
+            return jsonify(parsed), status
+    except urllib.error.HTTPError as exc:
+        raw = ""
+        try:
+            raw = exc.read().decode("utf-8", errors="replace").strip()
+        except Exception:
+            pass
+        parsed: dict[str, Any] = {"ok": False, "error": str(exc)}
+        if raw:
+            try:
+                val = json.loads(raw)
+                if isinstance(val, dict):
+                    parsed = val
+            except json.JSONDecodeError:
+                pass
+        return jsonify(parsed), exc.code
+    except Exception:
+        return jsonify({"ok": False, "available": False, "error": "Now Playing offline"}), 503
+
+
+# ---------------------------------------------------------------------------
+# Desktop Widgets, Layout Lock & Wallpapers Routes
+# ---------------------------------------------------------------------------
+
+@app.route("/api/desktop-widgets", methods=["GET"])
+def api_desktop_widgets_list():
+    return jsonify({
+        "widgets": desktop_control.list_desktop_widgets(SYNC_CONFIG),
+        "layout_lock": desktop_control.get_layout_lock_status(),
+    })
+
+
+@app.route("/api/desktop-widgets/<widget_id>/<action>", methods=["POST"])
+def api_desktop_widget_control(widget_id: str, action: str):
+    blocked = _require_configured_token()
+    if blocked is not None:
+        return blocked
+    code, payload = desktop_control.control_desktop_widget(widget_id, action, SYNC_CONFIG)
+    return jsonify(payload), code
+
+
+@app.route("/api/layout-lock", methods=["GET"])
+def api_layout_lock_get():
+    return jsonify(desktop_control.get_layout_lock_status())
+
+
+@app.route("/api/layout-lock", methods=["POST"])
+def api_layout_lock_set():
+    blocked = _require_configured_token()
+    if blocked is not None:
+        return blocked
+    req = request.get_json(silent=True) or {}
+    if "locked" not in req:
+        return jsonify({"success": False, "error": "Missing locked"}), 400
+    code, payload = desktop_control.set_layout_lock(bool(req["locked"]))
+    return jsonify(payload), code
+
+
+@app.route("/api/layout-lock/rearrange", methods=["POST"])
+def api_layout_lock_rearrange():
+    blocked = _require_configured_token()
+    if blocked is not None:
+        return blocked
+    code, payload = desktop_control.open_rearrange()
+    return jsonify(payload), code
+
+
+@app.route("/api/wallpapers", methods=["GET"])
+def api_wallpapers():
+    return jsonify({"wallpapers": desktop_control.list_wallpapers(SYNC_CONFIG)})
 
 
 # ---------------------------------------------------------------------------
@@ -1167,50 +1642,167 @@ def api_delete_todo():
     return jsonify({"error": f"Task #{item_id} not found"}), 404
 
 
+@app.route("/api/todo/reorder", methods=["POST"])
+def api_reorder_todo():
+    req = request.get_json(silent=True) or {}
+    item_index = req.get("item_index") if "item_index" in req else req.get("id")
+    code, payload = goals_todo.reorder_todo(_todo_manager(), item_index, req.get("to_position"))
+    return jsonify(payload), code
+
+
+@app.route("/api/todo/clear-done", methods=["POST"])
+def api_clear_done_todo():
+    code, payload = goals_todo.clear_done_todo(_todo_manager())
+    return jsonify(payload), code
+
+
+@app.route("/api/todo/undo", methods=["POST"])
+def api_undo_todo():
+    code, payload = goals_todo.undo_todo(_todo_manager())
+    return jsonify(payload), code
+
+
+@app.route("/api/todo/convert-notes", methods=["POST"])
+def api_convert_notes_todo():
+    code, payload = goals_todo.convert_notes_todo(_todo_manager())
+    return jsonify(payload), code
+
+
 @app.route("/api/goals", methods=["GET"])
 def api_get_goals():
-    gmgr = _goals_manager()
-    if gmgr is None:
-        return jsonify({"goals": [], "count": 0})
-    goals = sorted(
-        (g for g in gmgr.load_goals() if g.status != "done"),
-        key=lambda g: (g.priority, g.created, g.id),
-    )
-    out = [
-        {
-            "id": g.id,
-            "title": g.title,
-            "target": g.target,
-            "deadline": g.deadline,
-            "priority": g.priority,
-            "progress_pct": round(100 * sum(1 for s in g.steps if s.done) / len(g.steps)) if g.steps else 0,
-            "steps": [{"number": idx, "text": s.text, "done": s.done, "done_date": s.done_date} for idx, s in enumerate(g.steps, start=1)],
-        }
-        for g in goals
-    ]
-    return jsonify({"goals": out, "count": len(out)})
+    include_done = request.args.get("include_done", "false").lower() == "true"
+    return jsonify(goals_todo.serialize_goals_payload(_goals_manager(), include_done=include_done))
 
 
 @app.route("/api/goals/toggle-step", methods=["POST"])
 def api_toggle_goal_step():
-    gmgr = _goals_manager()
-    if gmgr is None:
-        return jsonify({"error": "todo-widget unavailable"}), 503
     req = request.get_json(silent=True) or {}
-    goal_id = str(req.get("goal_id") or "").strip()
-    try:
-        step_num = int(req.get("step_number"))
-    except (TypeError, ValueError):
-        return jsonify({"error": "Invalid step_number"}), 400
-    goals = gmgr.load_goals()
-    for g in goals:
-        if g.id == goal_id and 1 <= step_num <= len(g.steps):
-            step = g.steps[step_num - 1]
-            step.done = not step.done
-            step.done_date = datetime.date.today().isoformat() if step.done else None
-            gmgr.save_goals(goals)
-            return jsonify({"success": True, "done": step.done})
-    return jsonify({"error": "Goal or step not found"}), 404
+    done = req.get("done") if "done" in req else None
+    learned = req.get("learned") if "learned" in req else None
+    code, payload = goals_todo.toggle_step(
+        _goals_manager(),
+        req.get("goal_id"),
+        req.get("step_number"),
+        done=done,
+        learned=learned,
+    )
+    return jsonify(payload), code
+
+
+@app.route("/api/goals/add", methods=["POST"])
+def api_add_goal():
+    req = request.get_json(silent=True) or {}
+    code, payload = goals_todo.add_goal(_goals_manager(), req)
+    return jsonify(payload), code
+
+
+@app.route("/api/goals/update", methods=["POST"])
+def api_update_goal():
+    req = request.get_json(silent=True) or {}
+    goal_id = req.get("goal_id") or req.get("id") or ""
+    if isinstance(req.get("fields"), dict):
+        fields = req["fields"]
+    else:
+        fields = {k: v for k, v in req.items() if k not in ("goal_id", "id")}
+    code, payload = goals_todo.update_goal_fields(_goals_manager(), goal_id, fields)
+    return jsonify(payload), code
+
+
+@app.route("/api/goals/add-step", methods=["POST"])
+def api_add_goal_step():
+    req = request.get_json(silent=True) or {}
+    code, payload = goals_todo.add_step(
+        _goals_manager(),
+        req.get("goal_id"),
+        req.get("text"),
+        position=req.get("position"),
+    )
+    return jsonify(payload), code
+
+
+@app.route("/api/goals/step-stuck", methods=["POST"])
+def api_goal_step_stuck():
+    req = request.get_json(silent=True) or {}
+    code, payload = goals_todo.set_step_stuck(
+        _goals_manager(),
+        req.get("goal_id"),
+        req.get("step_number"),
+        stuck=bool(req.get("stuck", True)),
+    )
+    return jsonify(payload), code
+
+
+@app.route("/api/goals/step-note", methods=["POST"])
+def api_goal_step_note():
+    req = request.get_json(silent=True) or {}
+    code, payload = goals_todo.add_step_note(
+        _goals_manager(),
+        req.get("goal_id"),
+        req.get("step_number"),
+        req.get("text"),
+    )
+    return jsonify(payload), code
+
+
+@app.route("/api/goals/step-log", methods=["POST"])
+def api_goal_step_log():
+    req = request.get_json(silent=True) or {}
+    done = req.get("done") if "done" in req else None
+    note_text = req.get("note_text") if "note_text" in req else req.get("text", "")
+    code, payload = goals_todo.update_step_log(
+        _goals_manager(),
+        req.get("goal_id"),
+        req.get("step_number"),
+        note_text=note_text,
+        done=done,
+    )
+    return jsonify(payload), code
+
+
+@app.route("/api/goals/send-to-tasks", methods=["POST"])
+def api_goal_send_to_tasks():
+    req = request.get_json(silent=True) or {}
+    code, payload = goals_todo.send_step_to_tasks(
+        _goals_manager(),
+        req.get("goal_id"),
+        step_number=req.get("step_number"),
+        todo_manager=_todo_manager(),
+    )
+    return jsonify(payload), code
+
+
+@app.route("/api/goals/reorder", methods=["POST"])
+def api_reorder_goals():
+    req = request.get_json(silent=True) or {}
+    code, payload = goals_todo.reorder_goals(_goals_manager(), req.get("goal_ids") or [])
+    return jsonify(payload), code
+
+
+@app.route("/api/goals/finish", methods=["POST"])
+def api_finish_goal():
+    req = request.get_json(silent=True) or {}
+    code, payload = goals_todo.finish_goal(_goals_manager(), req.get("goal_id") or req.get("id") or "")
+    return jsonify(payload), code
+
+
+@app.route("/api/goals/log-target", methods=["POST"])
+def api_log_goal_target():
+    req = request.get_json(silent=True) or {}
+    code, payload = goals_todo.log_target_entry(
+        _goals_manager(),
+        req.get("goal_id"),
+        req.get("target_name"),
+        req.get("value"),
+        date=req.get("date"),
+        note=req.get("note", ""),
+    )
+    return jsonify(payload), code
+
+
+@app.route("/api/goals/undo", methods=["POST"])
+def api_undo_goals():
+    code, payload = goals_todo.undo_goals(_goals_manager())
+    return jsonify(payload), code
 
 
 # ---------------------------------------------------------------------------
@@ -1267,6 +1859,29 @@ def api_get_usage():
         "favourites": favs,
         "summaries": [s.to_dict() for s in summaries],
     })
+
+
+@app.route("/api/usage-monitor/star", methods=["POST"])
+def api_usage_star():
+    req = request.get_json(silent=True) or {}
+    code, payload = desktop_control.usage_toggle_star(req.get("star_key"))
+    return jsonify(payload), code
+
+
+@app.route("/api/usage-monitor/favourite-reorder", methods=["POST"])
+def api_usage_favourite_reorder():
+    req = request.get_json(silent=True) or {}
+    code, payload = desktop_control.usage_reorder_favourite(req.get("star_key"), req.get("delta"))
+    return jsonify(payload), code
+
+
+@app.route("/api/usage-monitor/provider-enabled", methods=["POST"])
+def api_usage_provider_enabled():
+    req = request.get_json(silent=True) or {}
+    if "enabled" not in req:
+        return jsonify({"success": False, "error": "Missing enabled"}), 400
+    code, payload = desktop_control.usage_set_provider_enabled(req.get("instance_id"), bool(req["enabled"]))
+    return jsonify(payload), code
 
 
 def _parse_bg_float(val: Any, lo: float, hi: float, allow_percent: bool = False) -> float:
@@ -1352,6 +1967,27 @@ def api_widget_background():
             except ValueError:
                 return jsonify({"error": f"Invalid value for {key}"}), 400
 
+    if "fit_mode" in req:
+        fit = str(req["fit_mode"] or "").strip()
+        if fit not in desktop_control.VALID_FIT_MODES:
+            return jsonify({"error": f"Invalid fit_mode; must be one of {sorted(desktop_control.VALID_FIT_MODES)}"}), 400
+        current["fit_mode"] = fit
+
+    if "image_path" in req:
+        raw_img = str(req["image_path"] or "").strip()
+        if not raw_img:
+            current["image_path"] = ""
+        else:
+            img_path = Path(raw_img)
+            allowed_dirs = desktop_control._configured_wallpaper_dirs(SYNC_CONFIG)
+            if not allowed_dirs:
+                return jsonify({"error": "No wallpaper_dirs configured"}), 400
+            if not img_path.is_file() or img_path.suffix.lower() not in desktop_control.WALLPAPER_EXTENSIONS:
+                return jsonify({"error": "image_path does not point to an existing supported image"}), 400
+            if not desktop_control._is_path_within_dirs(img_path, allowed_dirs):
+                return jsonify({"error": "image_path must reside inside configured wallpaper_dirs"}), 400
+            current["image_path"] = str(img_path.resolve())
+
     current.pop("dark_tint", None)
     SUITE_BG_CONFIG.parent.mkdir(parents=True, exist_ok=True)
     tmp = SUITE_BG_CONFIG.with_suffix(".tmp")
@@ -1388,9 +2024,9 @@ def serve_pair_page():
     try:
         import segno  # type: ignore
 
-        svg_markup = segno.make(primary, error="l").svg_inline(scale=6, dark="#00e5ff", light="#0d1117")
+        svg_markup = segno.make(primary, error="l").svg_inline(scale=6, dark="#E0662B", light="#101218")
     except Exception:
-        svg_markup = f"<p style='color:#9fb3c8'>Open <code>{primary}</code> on your phone.</p>"
+        svg_markup = f"<p style='color:#c7b8ad'>Open <code>{primary}</code> on your phone.</p>"
 
     url_rows = []
     if lan_url and lan_url != tailscale_url:
@@ -1406,11 +2042,11 @@ def serve_pair_page():
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
         "<title>Pair Phone — Desktop Widgets</title>"
         "<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;"
-        "background:#0a0d13;color:#e6edf3;font-family:system-ui,sans-serif;text-align:center;padding:24px}"
-        ".card{background:#111722;border:1px solid rgba(255,255,255,.1);border-radius:16px;padding:28px;max-width:360px}"
-        "h1{font-size:18px;margin:0 0 8px;color:#00e5ff}p{font-size:13px;color:#9fb3c8;margin:8px 0}"
-        ".lbl{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#7d93ab}"
-        "code{display:inline-block;margin-top:4px;background:rgba(255,255,255,.08);padding:3px 7px;border-radius:6px;color:#fff}</style></head>"
+        "background:#101218;color:#f4ede6;font-family:system-ui,sans-serif;text-align:center;padding:24px}"
+        ".card{background:#171A22;border:1px solid rgba(245,154,99,.22);border-radius:16px;padding:28px;max-width:360px}"
+        "h1{font-size:18px;margin:0 0 8px;color:#E0662B}p{font-size:13px;color:#c7b8ad;margin:8px 0}"
+        ".lbl{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#F59A63}"
+        "code{display:inline-block;margin-top:4px;background:rgba(224,102,43,.14);padding:3px 7px;border-radius:6px;color:#F59A63}</style></head>"
         f"<body><div class='card'><h1>Pair Your Phone</h1><p>Scan with your camera to open Desktop Widgets</p>"
         f"<div style='margin:16px 0'>{svg_markup}</div>"
         f"{urls_html}</div></body></html>"

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <meta name="theme-color" content="#0d1117">
+  <meta name="theme-color" content="#101218">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Desktop Widgets</title>
@@ -11,7 +11,6 @@
   <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
-  <!-- Header Bar -->
   <header class="app-header">
     <div class="header-left">
       <div class="app-logo">
@@ -35,7 +34,7 @@
           <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"></path>
         </svg>
       </button>
-      <button class="icon-btn" title="Settings & Sync" onclick="openSettingsModal()">
+      <button class="icon-btn" title="Settings &amp; Sync" onclick="openSettingsModal()">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="3"></circle>
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
@@ -44,27 +43,22 @@
     </div>
   </header>
 
-  <!-- Offline / Syncing Notice Banner -->
   <div class="sync-banner" id="syncBanner" style="display: none;">
     <span id="syncBannerText">Reconnecting to PC...</span>
     <button class="retry-btn" onclick="checkConnection()">Retry</button>
   </div>
 
-  <!-- Main Content Screens -->
   <main class="app-body">
-
-    <!-- SCREEN 1: DESKTOP MONITOR -->
     <section class="screen-view active" id="screenDesktop">
-      <!-- Optional Multi-Machine Switcher (auto-shown when remote_hosts are configured) -->
       <div class="machine-tab-bar" id="machineTabBar" role="tablist" aria-label="Target machine" style="display: none;"></div>
 
       <div class="sub-nav">
-        <button class="sub-tab active" onclick="switchDesktopSubtab('hardware')">Hardware</button>
-        <button class="sub-tab" onclick="switchDesktopSubtab('processes')">Processes</button>
-        <button class="sub-tab" onclick="switchDesktopSubtab('history')">History Log</button>
+        <button class="sub-tab active" data-subtab="hardware" onclick="switchDesktopSubtab('hardware')">Hardware</button>
+        <button class="sub-tab" data-subtab="processes" onclick="switchDesktopSubtab('processes')">Processes</button>
+        <button class="sub-tab" data-subtab="history" onclick="switchDesktopSubtab('history')">History</button>
+        <button class="sub-tab" data-subtab="LocalAI" onclick="switchDesktopSubtab('LocalAI')">Local AI</button>
       </div>
 
-      <!-- Subtab: Hardware -->
       <div class="subtab-pane active" id="paneHardware">
         <div class="metrics-grid">
           <div class="metric-card">
@@ -74,8 +68,9 @@
             </div>
             <div class="metric-val" id="cpuPct">0%</div>
             <div class="progress-bar-bg">
-              <div class="progress-bar-fill cyan" id="cpuBar" style="width: 0%"></div>
+              <div class="progress-bar-fill rust" id="cpuBar" style="width: 0%"></div>
             </div>
+            <div class="sparkline-slot" id="cpuSparkline" aria-label="CPU load trend"></div>
             <div class="metric-sub" id="cpuName">Detecting...</div>
           </div>
 
@@ -86,10 +81,11 @@
             </div>
             <div class="metric-val" id="gpuPct">--%</div>
             <div class="progress-bar-bg">
-              <div class="progress-bar-fill purple" id="gpuBar" style="width: 0%"></div>
+              <div class="progress-bar-fill rust" id="gpuBar" style="width: 0%"></div>
             </div>
+            <div class="sparkline-slot" id="gpuSparkline" aria-label="GPU load trend"></div>
             <div class="metric-sub" id="gpuName">GPU</div>
-            <div class="metric-sub" id="gpuVram" style="margin-top: 2px; color: var(--accent-purple);">VRAM --</div>
+            <div class="metric-sub metric-vram" id="gpuVram">VRAM --</div>
           </div>
 
           <div class="metric-card full-width">
@@ -108,10 +104,15 @@
         <div class="section-card">
           <div class="card-title-row">
             <span class="card-title">Storage Drives</span>
+            <span class="disk-io-legend">
+              <span class="legend-dot read"></span>R
+              <span class="legend-dot write"></span>W
+            </span>
           </div>
           <div class="disks-container" id="disksList">
             <div class="loading-shimmer">Reading drive partitions...</div>
           </div>
+          <div class="disk-io-container" id="diskIoList" aria-label="Per-drive disk I/O"></div>
         </div>
 
         <div class="section-card">
@@ -154,7 +155,10 @@
         <div class="section-card" id="servicesCard">
           <div class="card-title-row">
             <span class="card-title">Services &amp; Widgets</span>
-            <span class="badge online" id="servicesSummaryBadge">--/--</span>
+            <div class="services-header-actions">
+              <button class="services-heal-btn" id="btnHealServices" type="button">Heal Services</button>
+              <span class="badge online" id="servicesSummaryBadge">--/--</span>
+            </div>
           </div>
           <div class="services-list" id="servicesList">
             <div class="loading-shimmer">Checking services...</div>
@@ -162,7 +166,6 @@
         </div>
       </div>
 
-      <!-- Subtab: Processes -->
       <div class="subtab-pane" id="paneProcesses">
         <div class="section-card" id="containersCard" style="display: none;">
           <div class="card-title-row">
@@ -179,22 +182,79 @@
         </div>
       </div>
 
-      <!-- Subtab: History Log -->
       <div class="subtab-pane" id="paneHistory">
         <div class="section-card">
           <div class="card-title-row">
             <span class="card-title">Hardware History</span>
+            <div class="history-header-actions">
+              <button class="rec-toggle-btn" id="btnToggleRec" type="button">
+                <span class="rec-dot"></span>REC
+              </button>
+              <button class="rust-pill-btn" id="btnLogSnapshot" type="button">Snapshot Now</button>
+            </div>
           </div>
           <div class="history-table-wrapper" id="historyTableWrapper">
-            <div class="loading-shimmer">Reading recorded logs...</div>
+            <table class="history-table">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>CPU %</th>
+                  <th>CPU °C</th>
+                  <th>GPU %</th>
+                  <th>GPU °C</th>
+                  <th>RAM %</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td colspan="6" class="loading-shimmer">Reading recorded logs...</td>
+                </tr>
+              </tbody>
+            </table>
           </div>
+        </div>
+      </div>
+
+      <div class="subtab-pane" id="paneLocalAI">
+        <div class="section-card local-ai-prep-card">
+          <div class="card-title-row">
+            <span class="card-title">1-Tap VRAM Prep</span>
+            <div class="prep-badges">
+              <span class="badge warn prep-status-badge" id="localAiGameBadge" style="display: none;">Game Mode</span>
+              <span class="badge crit prep-status-badge" id="localAiObsBadge" style="display: none;">OBS Active</span>
+            </div>
+          </div>
+          <div class="prep-btn-row">
+            <button class="prep-btn" id="btnPrepGaming" type="button">Prep for Gaming</button>
+            <button class="prep-btn" id="btnPrepObs" type="button">Prep for OBS</button>
+          </div>
+          <div class="prep-status-text" id="prepStatusText">Ready to manage local LLM &amp; VRAM allocations.</div>
+        </div>
+
+        <div class="local-ai-hosts" id="localAiHostsContainer">
+          <div class="loading-shimmer">Discovering local AI hosts &amp; models...</div>
         </div>
       </div>
     </section>
 
     <section class="screen-view" id="screenCalendar">
       <div class="section-card agenda">
-        <h2 id="calMonth"></h2>
+        <div class="cal-header-row">
+          <h2 id="calMonth"></h2>
+          <div class="cal-nav-group">
+            <button class="cal-ctrl-btn" id="calPrevBtn" type="button" aria-label="Previous period">&lsaquo;</button>
+            <button class="cal-ctrl-btn cal-today-btn" id="calTodayBtn" type="button">Today</button>
+            <button class="cal-ctrl-btn" id="calNextBtn" type="button" aria-label="Next period">&rsaquo;</button>
+          </div>
+        </div>
+        <div class="cal-toolbar-row">
+          <div class="cal-view-toggle" role="group" aria-label="Calendar view">
+            <button class="cal-view-btn active" id="calViewFortnight" type="button">14 Days</button>
+            <button class="cal-view-btn" id="calViewMonth" type="button">Month</button>
+          </div>
+          <button class="rust-pill-btn" id="calAddBtn" type="button">+ New Event</button>
+        </div>
+        <div class="cal-filter-bar" id="calFilterBar" aria-label="Calendar filters"></div>
         <div id="calDays"></div>
         <h3 id="calDate"></h3>
         <div id="calEvents" aria-live="polite"></div>
@@ -202,40 +262,55 @@
         <button id="calAllow" hidden>Allow calendar access</button>
       </div>
     </section>
-    <!-- SCREEN 2: TO-DO & SMART GOALS -->
+
     <section class="screen-view" id="screenTodo">
       <div class="sub-nav">
-        <button class="sub-tab active" onclick="switchTodoSubtab('tasks')">Tasks <span class="tab-count-badge" id="tasksCountBadge">0</span></button>
-        <button class="sub-tab" onclick="switchTodoSubtab('goals')">SMART Goals <span class="tab-count-badge" id="goalsCountBadge">0</span></button>
+        <button class="sub-tab active" data-subtab="tasks" onclick="switchTodoSubtab('tasks')">Tasks <span class="tab-count-badge" id="tasksCountBadge">0</span></button>
+        <button class="sub-tab" data-subtab="goals" onclick="switchTodoSubtab('goals')">SMART Goals <span class="tab-count-badge" id="goalsCountBadge">0</span></button>
       </div>
 
       <div class="subtab-pane active" id="paneTasks">
         <div class="add-task-bar">
           <input type="text" id="newTaskInput" placeholder="Add a new task..." onkeydown="if(event.key==='Enter') addTask()">
-          <button class="add-btn" onclick="addTask()">
+          <button class="add-btn" id="addTaskBtn" type="button" onclick="addTask()">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
               <line x1="12" y1="5" x2="12" y2="19"></line>
               <line x1="5" y1="12" x2="19" y2="12"></line>
             </svg>
           </button>
         </div>
+        <div class="inline-toolbar">
+          <button class="toolbar-chip-btn" id="btnClearDone" type="button">Clear Done</button>
+          <button class="toolbar-chip-btn" id="btnUndoTodo" type="button">Undo</button>
+          <button class="toolbar-chip-btn" id="btnConvertNotes" type="button">Convert Notes</button>
+        </div>
         <div class="todo-list-container" id="tasksList">
           <div class="loading-shimmer">Loading To-Do list...</div>
         </div>
+        <div class="section-card trailing-notes-box" id="trailingNotesBox" style="display: none;"></div>
       </div>
 
       <div class="subtab-pane" id="paneGoals">
+        <div class="section-card todays-focus-card" id="todaysFocusCard" style="display: none;"></div>
+        <div class="inline-toolbar goals-toolbar">
+          <button class="rust-pill-btn" id="btnAddGoal" type="button">+ Goal</button>
+          <button class="toolbar-chip-btn" id="btnUndoGoals" type="button">Undo</button>
+        </div>
         <div class="goals-list-container" id="goalsList">
           <div class="loading-shimmer">Loading SMART Goals...</div>
         </div>
       </div>
     </section>
 
-    <!-- SCREEN 3: USAGE MONITOR -->
     <section class="screen-view" id="screenUsage">
       <div class="sub-nav">
-        <button class="sub-tab active" onclick="switchUsageSubtab('all')">All Models</button>
-        <button class="sub-tab" onclick="switchUsageSubtab('credits')">Credits</button>
+        <button class="sub-tab active" data-subtab="UsageAll" onclick="switchUsageSubtab('all')">All Models</button>
+        <button class="sub-tab" data-subtab="UsageCredits" onclick="switchUsageSubtab('credits')">Credits</button>
+        <button class="sub-tab" data-subtab="UsageFavs" onclick="switchUsageSubtab('favs')">Favourites</button>
+      </div>
+      <div class="usage-toolbar-row">
+        <div class="filter-provider-bar" id="usageProviderFilter"></div>
+        <button class="rust-pill-btn usage-refresh-btn" id="btnUsageForceRefresh" type="button">Refresh Now</button>
       </div>
       <div class="subtab-pane active" id="paneUsageAll">
         <div class="models-list" id="modelsList">
@@ -247,15 +322,19 @@
           <div class="loading-shimmer">Reading balances &amp; credits...</div>
         </div>
       </div>
+      <div class="subtab-pane" id="paneUsageFavs">
+        <div class="models-list" id="favsList">
+          <div class="empty-state">Star models to pin your favourites here.</div>
+        </div>
+      </div>
     </section>
 
-    <!-- SCREEN 4: WIDGET CONTROLS -->
     <section class="screen-view" id="screenControls">
       <div class="section-card">
         <div class="card-title-row">
           <span class="card-title">Desktop Widget Frosted Glass</span>
         </div>
-        <p class="card-desc">Adjust blur, dark tint, brightness, and saturation live on your desktop widgets.</p>
+        <p class="card-desc">Adjust blur, dark tint, brightness, saturation, and shared wallpaper live on your desktop widgets.</p>
 
         <div class="controls-subtitle">Visual Presets</div>
         <div class="presets-row">
@@ -282,11 +361,127 @@
           <div class="slider-header"><span>Saturation</span><span id="valSat">95 %</span></div>
           <input type="range" min="50" max="150" step="1" value="95" id="sliderSat" oninput="updateSliderLabel('valSat', this.value + ' %')" onchange="applyCustomSliders()">
         </div>
+
+        <div class="control-divider"></div>
+
+        <div class="controls-subtitle">Background Image</div>
+        <div class="bg-image-row">
+          <select class="modal-select" id="bgImageSelect">
+            <option value="">Desktop Wallpaper (Default)</option>
+          </select>
+          <button class="btn btn-secondary" id="btnBgClear" type="button">Clear</button>
+        </div>
+        <div class="control-row" style="margin-top: 10px;">
+          <span class="control-label">Fit Mode</span>
+          <select class="modal-select compact-select" id="bgFitMode">
+            <option value="per_widget">Per Widget</option>
+            <option value="desktop">Desktop Span</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="section-card" id="widgetDeckCard">
+        <div class="card-title-row">
+          <span class="card-title">Desktop Widget Control Deck</span>
+          <button class="rust-pill-btn" id="btnRearrangeLayout" type="button">Rearrange Layout</button>
+        </div>
+        <div class="control-row toggle-row">
+          <span class="control-label">Global Layout Lock</span>
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggleLayoutLock">
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="widget-deck-list" id="widgetDeckList">
+          <div class="loading-shimmer">Loading widget controls...</div>
+        </div>
+      </div>
+
+      <div class="section-card" id="systemDeckCard">
+        <div class="card-title-row">
+          <span class="card-title">Power &amp; System</span>
+          <span class="status-pill-text" id="keepAwakeStatus">Normal sleep</span>
+        </div>
+        <div class="control-row toggle-row">
+          <span class="control-label">Keep PC Awake</span>
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggleKeepAwake">
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="prep-btn-row" style="margin-top: 10px;">
+          <button class="prep-btn" id="ctrlPrepGaming" type="button">Prep for Gaming</button>
+          <button class="prep-btn" id="ctrlPrepObs" type="button">Prep for OBS</button>
+        </div>
+      </div>
+
+      <div class="section-card" id="alertsCard">
+        <div class="card-title-row">
+          <span class="card-title">Smart Alerts</span>
+          <button class="toolbar-chip-btn" id="btnAlertsPerm" type="button">Enable Notifications</button>
+        </div>
+        <div class="control-row toggle-row">
+          <span class="control-label">Alerts Enabled</span>
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggleAlertsEnabled">
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="alerts-grid">
+          <div class="form-group">
+            <label class="form-label" for="alertCpuTemp">CPU Temp (°C)</label>
+            <input type="number" class="modal-input" id="alertCpuTemp" min="40" max="110" value="85">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="alertGpuTemp">GPU Temp (°C)</label>
+            <input type="number" class="modal-input" id="alertGpuTemp" min="40" max="110" value="85">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="alertDiskGb">Low Disk (GB)</label>
+            <input type="number" class="modal-input" id="alertDiskGb" min="1" max="500" value="25">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="alertQuotaPct">AI Quota (%)</label>
+            <input type="number" class="modal-input" id="alertQuotaPct" min="10" max="100" value="90">
+          </div>
+        </div>
+        <div class="control-row toggle-row">
+          <span class="control-label">Service-Down Alerts</span>
+          <label class="toggle-switch">
+            <input type="checkbox" id="alertServiceDown" checked>
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="control-row toggle-row">
+          <span class="control-label">Quota-Reset Alerts</span>
+          <label class="toggle-switch">
+            <input type="checkbox" id="alertQuotaReset" checked>
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="alerts-footer">
+          <button class="btn btn-primary" id="btnSaveAlerts" type="button">Save Alert Rules</button>
+        </div>
       </div>
     </section>
   </main>
 
-  <!-- Bottom Navigation Bar -->
+  <div class="now-playing-bar" id="nowPlayingBar" style="display: none;">
+    <div class="np-mini-main" id="npMiniOpen" role="button" tabindex="0" aria-label="Open Now Playing controls">
+      <div class="np-art-frame mini">
+        <img class="np-mini-art" id="npMiniArt" src="" alt="">
+      </div>
+      <div class="np-mini-info">
+        <div class="np-mini-title" id="npMiniTitle">Not Playing</div>
+        <div class="np-mini-artist" id="npMiniArtist">--</div>
+      </div>
+    </div>
+    <div class="np-mini-controls">
+      <button class="np-icon-btn primary" id="npMiniPlay" type="button" aria-label="Play or Pause">&#9654;</button>
+      <button class="np-icon-btn" id="npMiniNext" type="button" aria-label="Next track">&#9197;</button>
+    </div>
+  </div>
+
   <nav class="app-nav">
     <button class="nav-item active" onclick="switchScreen('Desktop')">
       <div class="nav-icon">
@@ -308,8 +503,13 @@
       <span class="nav-label">To-Do</span>
     </button>
     <button class="nav-item" onclick="switchScreen('Calendar')">
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 2v6m10-6v6M3 11h18M7 15h4"/></svg>
-      <span>Calendar</span>
+      <div class="nav-icon">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="5" width="18" height="16" rx="3"></rect>
+          <path d="M7 2v6m10-6v6M3 11h18M7 15h4"></path>
+        </svg>
+      </div>
+      <span class="nav-label">Calendar</span>
     </button>
     <button class="nav-item" onclick="switchScreen('Usage')">
       <div class="nav-icon">
@@ -332,7 +532,6 @@
     </button>
   </nav>
 
-  <!-- Settings / Connection Modal -->
   <div class="modal-overlay" id="settingsModal" style="display: none;">
     <div class="modal-card">
       <div class="modal-title">Connection &amp; Sync Settings</div>
@@ -360,8 +559,161 @@
     </div>
   </div>
 
+  <div class="modal-overlay drawer-overlay" id="nowPlayingModal" style="display: none;">
+    <div class="modal-card np-drawer-card">
+      <div class="np-drawer-header">
+        <span class="card-title">Now Playing</span>
+        <button class="icon-btn np-close-btn" id="npModalClose" type="button" aria-label="Close Now Playing">&times;</button>
+      </div>
+      <div class="np-full-art-wrap">
+        <img class="np-full-art" id="npFullArt" src="" alt="">
+      </div>
+      <div class="np-full-meta">
+        <div class="np-full-title" id="npFullTitle">Not Playing</div>
+        <div class="np-full-sub" id="npFullSub">--</div>
+      </div>
+      <div class="np-seek-group">
+        <input type="range" class="np-seek-slider" id="npSeek" min="0" max="100" value="0" aria-label="Seek position">
+        <div class="np-time-row">
+          <span id="npElapsed">0:00</span>
+          <span id="npDuration">0:00</span>
+        </div>
+      </div>
+      <div class="np-transport-row">
+        <button class="np-ctrl-btn" id="npPrev" type="button" aria-label="Previous track">&#9198;</button>
+        <button class="np-ctrl-btn" id="npBack10" type="button" aria-label="Back 10 seconds">-10s</button>
+        <button class="np-ctrl-btn play-main" id="npPlay" type="button" aria-label="Play or Pause">&#9654;</button>
+        <button class="np-ctrl-btn" id="npFwd10" type="button" aria-label="Forward 10 seconds">+10s</button>
+        <button class="np-ctrl-btn" id="npNext" type="button" aria-label="Next track">&#9197;</button>
+      </div>
+      <div class="np-volume-group">
+        <span class="control-label">Volume</span>
+        <input type="range" class="np-volume-slider" id="npVolume" min="0" max="100" value="80" aria-label="Volume">
+      </div>
+      <div class="np-options-row">
+        <button class="toolbar-chip-btn" id="npShuffle" type="button">Shuffle</button>
+        <button class="toolbar-chip-btn" id="npLoop" type="button">Loop: Off</button>
+        <button class="toolbar-chip-btn" id="npNormalize" type="button">Normalize</button>
+      </div>
+      <div class="np-lufs-row">
+        <label class="control-label" for="npLufs">Target LUFS</label>
+        <input type="number" class="modal-input np-lufs-input" id="npLufs" min="-30" max="-6" step="0.5" value="-14">
+        <button class="rust-pill-btn" id="npDefaultFolder" type="button">Play Default Folder</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="calEventModal" style="display: none;">
+    <div class="modal-card modal-scroll">
+      <div class="modal-title">Calendar Event</div>
+      <input type="hidden" id="calFormId">
+      <div class="form-group">
+        <label class="form-label" for="calFormCalendar">Calendar</label>
+        <select class="modal-select" id="calFormCalendar"></select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="calFormTitle">Title</label>
+        <input type="text" class="modal-input" id="calFormTitle" placeholder="Event title">
+      </div>
+      <div class="control-row toggle-row">
+        <span class="control-label">All Day</span>
+        <label class="toggle-switch">
+          <input type="checkbox" id="calFormAllDay">
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="calFormStart">Start</label>
+        <input type="datetime-local" class="modal-input" id="calFormStart">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="calFormEnd">End</label>
+        <input type="datetime-local" class="modal-input" id="calFormEnd">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="calFormLocation">Location</label>
+        <input type="text" class="modal-input" id="calFormLocation" placeholder="Optional location">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="calFormDesc">Description</label>
+        <textarea class="modal-textarea" id="calFormDesc" rows="3" placeholder="Notes or details"></textarea>
+      </div>
+      <div class="modal-buttons wrap-buttons">
+        <button class="btn btn-danger" id="calFormDelete" type="button" style="display: none;">Delete</button>
+        <button class="btn btn-secondary" id="calFormOpenNative" type="button">Open Native</button>
+        <button class="btn btn-secondary" id="calFormCancel" type="button">Cancel</button>
+        <button class="btn btn-primary" id="calFormSave" type="button">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="goalModal" style="display: none;">
+    <div class="modal-card modal-scroll">
+      <div class="modal-title" id="goalModalTitle">SMART Goal</div>
+      <input type="hidden" id="goalFormId">
+      <div class="form-group">
+        <label class="form-label" for="goalFormTitle">Title</label>
+        <input type="text" class="modal-input" id="goalFormTitle" placeholder="Goal title">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="goalFormWhy">Why it matters</label>
+        <input type="text" class="modal-input" id="goalFormWhy" placeholder="Motivation">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="goalFormSpecific">Specific</label>
+        <textarea class="modal-textarea" id="goalFormSpecific" rows="2" placeholder="What exactly will be accomplished?"></textarea>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="goalFormMeasurable">Measurable</label>
+        <input type="text" class="modal-input" id="goalFormMeasurable" placeholder="How will you track progress?">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="goalFormAchievable">Achievable</label>
+        <input type="text" class="modal-input" id="goalFormAchievable" placeholder="What makes it realistic?">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="goalFormRelevant">Relevant</label>
+        <input type="text" class="modal-input" id="goalFormRelevant" placeholder="How does it align with your priorities?">
+      </div>
+      <div class="alerts-grid">
+        <div class="form-group">
+          <label class="form-label" for="goalFormDeadline">Deadline</label>
+          <input type="date" class="modal-input" id="goalFormDeadline">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="goalFormPriority">Priority</label>
+          <select class="modal-select" id="goalFormPriority">
+            <option value="high">High</option>
+            <option value="medium" selected>Medium</option>
+            <option value="low">Low</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-buttons">
+        <button class="btn btn-secondary" id="goalFormCancel" type="button">Cancel</button>
+        <button class="btn btn-primary" id="goalFormSave" type="button">Save Goal</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="vramSwapModal" style="display: none;">
+    <div class="modal-card">
+      <div class="modal-title" id="swapModalTitle">Confirm VRAM Swap</div>
+      <p class="card-desc" id="swapModalMessage">Unload conflicting models to free GPU VRAM?</p>
+      <div class="swap-modal-list" id="swapModalList"></div>
+      <div class="modal-buttons">
+        <button class="btn btn-secondary" id="swapModalCancel" type="button">Cancel</button>
+        <button class="btn btn-primary" id="swapModalConfirm" type="button">Unload &amp; Swap</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="appToast"></div>
   <script src="js/app.js"></script>
   <script src="js/calendar.js"></script>
+  <script src="js/local_models.js"></script>
+  <script src="js/now_playing.js"></script>
+  <script src="js/controls.js"></script>
+  <script src="js/alerts.js"></script>
 </body>
 </html>

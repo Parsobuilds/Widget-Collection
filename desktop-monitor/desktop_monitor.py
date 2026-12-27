@@ -474,6 +474,24 @@ def helper_cpu_temp():
         return None
 
 
+EXTERNAL_CONFIG_RELOAD_INTERVAL_S = 2.0
+EXTERNAL_CONFIG_KEYS = (
+    "log_recording",
+    "log_last",
+    "show_disk_io",
+    "hidden_drives",
+    "disk_alert_enabled",
+    "disk_alert_gb",
+)
+
+
+def _config_mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def save_config(config: dict) -> None:
     try:
         save_json_config(CONFIG_PATH, config, preserve_disk_unknown=True)
@@ -1841,6 +1859,8 @@ class MonitorWidget(QtWidgets.QWidget):
         self._custom_bg = custom_bg_settings()
         self._last_wallpaper_check = 0.0
         self._last_custom_bg_check = 0.0
+        self._config_mtime = _config_mtime(CONFIG_PATH)
+        self._last_config_check = time.monotonic()
         self._pinned = False
         self._parent_hwnd = 0
         self._last_minute = None
@@ -2032,7 +2052,7 @@ class MonitorWidget(QtWidgets.QWidget):
     def finish_resize(self):
         self.config["w"], self.config["extra_h"] = self._w, self._extra
         self.config["x"], self.config["y"] = self._pos
-        save_config(self.config)
+        self._save_config()
         if self._edit_active:
             self._finish_edit(sync=True)
         else:
@@ -2898,7 +2918,7 @@ class MonitorWidget(QtWidgets.QWidget):
             self.finish_resize()
         elif not (IS_LINUX and not move_mode(self.config) and not self._dragged):
             self.config["x"], self.config["y"] = self._pos
-            save_config(self.config)
+            self._save_config()
         self._finish_edit()
 
     def resizeEvent(self, event):
@@ -2953,7 +2973,7 @@ class MonitorWidget(QtWidgets.QWidget):
         log_line("card button: %s" % name)
         if name in ("tab_live", "tab_log", "tab_procs"):
             self.config["tab"] = name[4:]
-            save_config(self.config)
+            self._save_config()
             self.sync_procs_timer()
         elif name.startswith("kill:"):
             self.kill_clicked(name[5:])
@@ -3113,14 +3133,15 @@ class MonitorWidget(QtWidgets.QWidget):
         return y
 
     def toggle_recording(self, enabled=None):
+        self.reload_external_config(force=True, refresh_ui=False)
         enabled = (not self.config.get("log_recording")) if enabled is None else bool(enabled)
         self.config["log_recording"] = enabled
         if enabled:
             self.config["log_last"] = 0.0      # first row straight away
-            save_config(self.config)
+            self._save_config(sync_before=False)
             self.log_tick()
         else:
-            save_config(self.config)
+            self._save_config(sync_before=False)
         log_line("stats recording %s" % ("started" if enabled else "stopped"))
         self.update()
 
@@ -3132,8 +3153,9 @@ class MonitorWidget(QtWidgets.QWidget):
             return False
         self._log_rows.append(row)
         del self._log_rows[:-200]
+        self.reload_external_config(force=True, refresh_ui=False)
         self.config["log_last"] = time.time()
-        save_config(self.config)
+        self._save_config(sync_before=False)
         self.update()
         return True
 
@@ -3170,7 +3192,7 @@ class MonitorWidget(QtWidgets.QWidget):
 
     def finish_drag(self):
         self.config["x"], self.config["y"] = self._pos
-        save_config(self.config)
+        self._save_config()
         if self._edit_active:
             self._finish_edit(sync=True)
         else:
@@ -3180,8 +3202,79 @@ class MonitorWidget(QtWidgets.QWidget):
         self.refresh_blur(force=True)
         self.update()
 
+    # -- external config sync --------------------------------------------------
+    def _save_config(self, *, sync_before: bool = True):
+        if sync_before:
+            self.reload_external_config(force=True, refresh_ui=False)
+        save_config(self.config)
+        new_mtime = _config_mtime(CONFIG_PATH)
+        if new_mtime > 0.0:
+            self._config_mtime = new_mtime
+
+    def reload_external_config(self, *, force: bool = False, refresh_ui: bool = True) -> bool:
+        now = time.monotonic()
+        if not force and (now - self._last_config_check) < EXTERNAL_CONFIG_RELOAD_INTERVAL_S:
+            return False
+        self._last_config_check = now
+        mtime = _config_mtime(CONFIG_PATH)
+        if mtime <= self._config_mtime:
+            return False
+        try:
+            with CONFIG_PATH.open("r", encoding="utf-8-sig") as handle:
+                raw = json.load(handle)
+        except Exception:
+            return False
+        if not isinstance(raw, dict):
+            return False
+
+        changed_keys: set[str] = set()
+        for key in EXTERNAL_CONFIG_KEYS:
+            if key not in raw:
+                continue
+            val = raw[key]
+            if key in ("log_recording", "show_disk_io", "disk_alert_enabled"):
+                norm = bool(val)
+            elif key == "log_last":
+                try:
+                    norm = float(val or 0.0)
+                except (TypeError, ValueError):
+                    norm = 0.0
+            elif key == "hidden_drives":
+                norm = [str(m) for m in val] if isinstance(val, list) else []
+            elif key == "disk_alert_gb":
+                try:
+                    norm = max(0.5, float(val or 10.0))
+                except (TypeError, ValueError):
+                    norm = 10.0
+            else:
+                norm = val
+            if norm != self.config.get(key):
+                self.config[key] = norm
+                changed_keys.add(key)
+
+        self._config_mtime = mtime
+        if not changed_keys:
+            return False
+
+        if "hidden_drives" in changed_keys and self.worker is not None:
+            self.worker.configure(self.config)
+        if ("disk_alert_enabled" in changed_keys or "disk_alert_gb" in changed_keys) and getattr(self, "_disk_alert", None):
+            self._disk_alert.configure(
+                self.config.get("disk_alert_enabled"),
+                self.config.get("disk_alert_gb"),
+            )
+        if refresh_ui:
+            if "show_disk_io" in changed_keys:
+                self._min_h = self._compute_height()
+                self.apply_size()
+            if self.menu_handles is not None:
+                self.menu_handles.sync()
+            self.update()
+        return True
+
     # -- snapshots -------------------------------------------------------------
     def on_snapshot(self, snapshot):
+        self.reload_external_config(force=False, refresh_ui=True)
         had_footer = bool(self._snapshot.get("hints"))
         had_gpu = self._show_gpu()
         if not self._snapshot:
@@ -3239,12 +3332,13 @@ class MonitorWidget(QtWidgets.QWidget):
 
     def apply_settings(self, config_updates, background_updates):
         """Store new settings, push them to the worker, redraw."""
+        self.reload_external_config(force=True, refresh_ui=False)
         self.config.update(config_updates)
         if background_updates:
             save_custom_bg_settings(background_updates)
             if "tint_opacity" in background_updates:
                 self.config["opacity"] = background_updates["tint_opacity"]
-        save_config(self.config)
+        self._save_config(sync_before=False)
         if self.worker is not None:
             self.worker.configure(self.config)
         self._min_h = self._compute_height()
@@ -3253,6 +3347,7 @@ class MonitorWidget(QtWidgets.QWidget):
         self.update()
 
     def clock_tick(self):
+        self.reload_external_config(force=False, refresh_ui=True)
         minute = datetime.datetime.now().strftime("%H:%M")
         if minute != self._last_minute:
             self._last_minute = minute
