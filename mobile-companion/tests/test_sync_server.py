@@ -323,6 +323,11 @@ class SyncServerTest(unittest.TestCase):
                 self.assertEqual(saved["fit_mode"], "span_all")
                 self.assertEqual(saved["custom_extra"], "keep")
                 self.assertNotIn("dark_tint", saved)
+                bak_path = bg_path.with_name(bg_path.name + ".bak")
+                self.assertTrue(bak_path.is_file())
+                bak_data = json.loads(bak_path.read_text(encoding="utf-8"))
+                self.assertEqual(bak_data["image_path"], "wallpaper.png")
+                self.assertEqual(bak_data["dark_tint"], 40)
 
                 get_resp = client.get("/api/widget-background", environ_base={"REMOTE_ADDR": "127.0.0.1"})
                 self.assertEqual(get_resp.status_code, 200)

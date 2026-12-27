@@ -6,6 +6,7 @@ import json
 import math
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -140,6 +141,51 @@ def _match_widget_processes(widget_spec: dict[str, Any]) -> list[int]:
     return pids
 
 
+def _effective_widget_specs(config: Optional[dict[str, Any]] = None) -> dict[str, dict[str, Any]]:
+    specs: dict[str, dict[str, Any]] = {wid: dict(spec) for wid, spec in ALLOWLISTED_WIDGETS.items()}
+    if not isinstance(config, dict):
+        return specs
+    overrides = config.get("desktop_widgets")
+    if not isinstance(overrides, dict):
+        return specs
+    for raw_id, entry in overrides.items():
+        wid = str(raw_id or "").strip()
+        if not wid or wid in specs or not isinstance(entry, dict):
+            continue
+        cmd = entry.get("command")
+        exe_path = entry.get("exe")
+        has_cmd = isinstance(cmd, list) and len(cmd) > 0
+        has_exe = isinstance(exe_path, str) and bool(exe_path.strip())
+        if not (has_cmd or has_exe):
+            continue
+        raw_exes = entry.get("exe_names")
+        if isinstance(raw_exes, list) and raw_exes:
+            exe_names = tuple(str(n).strip().lower() for n in raw_exes if str(n).strip())
+        elif has_exe:
+            base = Path(str(exe_path).strip()).name.lower()
+            exe_names = (base, Path(base).stem)
+        else:
+            exe_names = ()
+        raw_scripts = entry.get("script_names")
+        if isinstance(raw_scripts, list) and raw_scripts:
+            script_names = tuple(str(n).strip().lower() for n in raw_scripts if str(n).strip())
+        elif has_cmd:
+            script_names = tuple(
+                Path(str(a)).name.lower()
+                for a in cmd
+                if Path(str(a)).suffix.lower() in (".py", ".pyw")
+            )
+        else:
+            script_names = ()
+        specs[wid] = {
+            "id": wid,
+            "name": str(entry.get("name") or wid),
+            "exe_names": exe_names,
+            "script_names": script_names,
+        }
+    return specs
+
+
 def _resolve_widget_launch_command(
     widget_id: str,
     config: Optional[dict[str, Any]] = None,
@@ -159,7 +205,9 @@ def _resolve_widget_launch_command(
                     if p.is_file():
                         return [str(p)], str(p.parent)
 
-    spec = ALLOWLISTED_WIDGETS[widget_id]
+    spec = ALLOWLISTED_WIDGETS.get(widget_id)
+    if spec is None or "script_rel" not in spec:
+        return None, None
     script = REPO_ROOT.joinpath(*spec["script_rel"])
     if not script.is_file() and "script_rel_fallback" in spec:
         script = REPO_ROOT.joinpath(*spec["script_rel_fallback"])
@@ -170,7 +218,7 @@ def _resolve_widget_launch_command(
 
 def list_desktop_widgets(config: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
-    for widget_id, spec in ALLOWLISTED_WIDGETS.items():
+    for widget_id, spec in _effective_widget_specs(config).items():
         pids = _match_widget_processes(spec)
         cmd, _cwd = _resolve_widget_launch_command(widget_id, config)
         items.append({
@@ -208,12 +256,13 @@ def control_desktop_widget(
 ) -> tuple[int, dict[str, Any]]:
     wid = str(widget_id or "").strip()
     act = str(action or "").strip().lower()
-    if wid not in ALLOWLISTED_WIDGETS:
+    specs = _effective_widget_specs(config)
+    if wid not in specs:
         return 404, {"success": False, "error": f"Unknown or non-allowlisted widget: {wid}"}
     if act not in ("start", "stop", "restart"):
         return 400, {"success": False, "error": f"Invalid action: {action}"}
 
-    spec = ALLOWLISTED_WIDGETS[wid]
+    spec = specs[wid]
     running_pids = _match_widget_processes(spec)
 
     if act == "stop":
@@ -348,7 +397,7 @@ def restart_service(
         return 400, {"success": False, "error": "Missing service_name"}
 
     if hid.lower() in ("local", "this_pc", ""):
-        if svc in ALLOWLISTED_WIDGETS:
+        if svc in _effective_widget_specs(sync_config):
             return control_desktop_widget(svc, "restart", sync_config)
         return 403, {"success": False, "error": f"Service not allowlisted for local restart: {svc}"}
 
@@ -590,6 +639,13 @@ def update_background(
             current["image_path"] = str(img_path.resolve())
 
     current.pop("dark_tint", None)
+    new_text = json.dumps(current, indent=2)
+    if target_path.is_file():
+        try:
+            if target_path.read_text(encoding="utf-8-sig") != new_text:
+                shutil.copy2(target_path, target_path.with_name(target_path.name + ".bak"))
+        except OSError:
+            pass
     wc_config.save_json_config(target_path, current)
     return 200, {"success": True, **current}
 

@@ -539,6 +539,38 @@ class DesktopControlTest(unittest.TestCase):
         self.assertTrue(fake_stop.terminated)
         self.assertEqual(res_stop["stopped_pids"], [10])
 
+    def test_custom_desktop_widgets_from_config(self) -> None:
+        cfg = {
+            "desktop_widgets": {
+                "CustomCal": {
+                    "name": "Calendar Widget",
+                    "script_names": ["calendar_card.py"],
+                    "command": [sys.executable, "/opt/widgets/calendar_card.py"],
+                }
+            }
+        }
+        procs = [_FakeProc(77, "pythonw.exe", ["pythonw.exe", "/opt/widgets/calendar_card.py"])]
+        with mock.patch.object(desktop_control.psutil, "process_iter", return_value=procs):
+            widgets = desktop_control.list_desktop_widgets(cfg)
+        by_id = {w["id"]: w for w in widgets}
+        self.assertIn("CustomCal", by_id)
+        self.assertEqual(by_id["CustomCal"]["name"], "Calendar Widget")
+        self.assertTrue(by_id["CustomCal"]["running"])
+        self.assertTrue(by_id["CustomCal"]["can_control"])
+
+        with mock.patch.object(desktop_control.psutil, "process_iter", return_value=procs):
+            code_start, res_start = desktop_control.control_desktop_widget("CustomCal", "start", cfg)
+        self.assertEqual(code_start, 200)
+        self.assertTrue(res_start["already_running"])
+
+        with mock.patch.object(desktop_control.psutil, "process_iter", return_value=procs), \
+                mock.patch.object(desktop_control.psutil, "Process", return_value=procs[0]), \
+                mock.patch.object(desktop_control.subprocess, "Popen", return_value=SimpleNamespace(pid=99)):
+            code_r, res_r = desktop_control.restart_service("local", "CustomCal", cfg)
+        self.assertEqual(code_r, 200)
+        self.assertTrue(res_r["success"])
+        self.assertEqual(res_r["pid"], 99)
+
     def test_layout_lock_wrappers(self) -> None:
         fake_status = GlobalLockStatus(
             available=True,
