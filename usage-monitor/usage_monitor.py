@@ -360,6 +360,16 @@ def load_config() -> dict:
     return cfg
 
 
+def _file_mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+EXTERNAL_RELOAD_INTERVAL_S = 2.0
+
+
 def save_config(config: dict) -> None:
     """Atomically write the card's state to widget_state.json."""
     try:
@@ -889,6 +899,9 @@ class UsageMonitorWidget(QtWidgets.QWidget):
         self._custom_bg = custom_bg_settings()
         self._last_wallpaper_check = 0.0
         self._last_custom_bg_check = 0.0
+        self._state_mtime: float = _file_mtime(STATE_PATH)
+        self._provider_config_mtime: float = _file_mtime(provider_config.config_path())
+        self._last_external_check: float = time.monotonic()
         self._pinned = False
         self._parent_hwnd = 0
         self._zones: list[tuple[QRectF, str]] = []
@@ -908,6 +921,11 @@ class UsageMonitorWidget(QtWidgets.QWidget):
         self._resize_timer.setInterval(16)
         self._resize_timer.timeout.connect(self._apply_pending_resize)
 
+        self._external_timer = QTimer(self)
+        self._external_timer.setInterval(int(EXTERNAL_RELOAD_INTERVAL_S * 1000))
+        self._external_timer.timeout.connect(self.check_external_changes)
+        self._external_timer.start()
+
         self.setWindowFlags(
             Qt.FramelessWindowHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus
         )
@@ -921,6 +939,67 @@ class UsageMonitorWidget(QtWidgets.QWidget):
         self.setFixedSize(self._w, self._height)
         self._pos = (int(config["x"]), int(config["y"]))
         self.setGeometry(self._pos[0], self._pos[1], self._w, self._height)
+
+    # -- external state/config sync -------------------------------------------
+    def sync_external_state(self, *, trigger_update: bool = True) -> bool:
+        mtime = _file_mtime(STATE_PATH)
+        if mtime <= self._state_mtime:
+            return False
+        try:
+            raw = json.loads(STATE_PATH.read_text(encoding="utf-8-sig"))
+        except Exception:
+            return False
+        if not isinstance(raw, dict):
+            return False
+        changed = False
+        if "favourites" in raw and isinstance(raw["favourites"], list):
+            new_favs = [str(k) for k in raw["favourites"]]
+            if new_favs != list(self.config.get("favourites") or []):
+                self.config["favourites"] = new_favs
+                changed = True
+        if "tab" in raw:
+            raw_tab = raw["tab"]
+            if raw_tab in ("all", "favourites", "credits", None) and raw_tab != self.config.get("tab"):
+                self.config["tab"] = raw_tab
+                self._scroll_y = 0
+                changed = True
+        self._state_mtime = mtime
+        if changed and trigger_update:
+            self.update()
+        return changed
+
+    def _check_external_provider_config(self, *, trigger_update: bool = True) -> bool:
+        cfg_mtime = _file_mtime(provider_config.config_path())
+        if cfg_mtime <= self._provider_config_mtime:
+            return False
+        self._provider_config_mtime = cfg_mtime
+        self._provider_count = provider_count()
+        self.refresh_requested.emit()
+        if trigger_update:
+            self.update()
+        return True
+
+    def check_external_changes(
+        self,
+        *,
+        force: bool = False,
+        trigger_update: bool = True,
+    ) -> bool:
+        now = time.monotonic()
+        if not force and (now - self._last_external_check) < EXTERNAL_RELOAD_INTERVAL_S:
+            return False
+        self._last_external_check = now
+        state_changed = self.sync_external_state(trigger_update=trigger_update)
+        cfg_changed = self._check_external_provider_config(trigger_update=trigger_update)
+        return state_changed or cfg_changed
+
+    def _save_state(self, *, sync_before: bool = True) -> None:
+        if sync_before:
+            self.sync_external_state(trigger_update=False)
+        save_config(self.config)
+        new_mtime = _file_mtime(STATE_PATH)
+        if new_mtime > 0.0:
+            self._state_mtime = new_mtime
 
     # -- active tab & stars ---------------------------------------------------
     def active_tab(self) -> str:
@@ -940,17 +1019,19 @@ class UsageMonitorWidget(QtWidgets.QWidget):
         return row.star_key in favs
 
     def toggle_star(self, star_key: str) -> None:
+        self.sync_external_state(trigger_update=False)
         favs = list(self.config.get("favourites") or [])
         if star_key in favs:
             favs.remove(star_key)
         else:
             favs.append(star_key)
         self.config["favourites"] = favs
-        save_config(self.config)
+        self._save_state(sync_before=False)
         self.update()
 
     def toggle_star_pair(self, key_5h: str, key_7d: str) -> None:
         """Toggle a provider's paired 5h/7d windows together (half-starred completes pair)."""
+        self.sync_external_state(trigger_update=False)
         favs = list(self.config.get("favourites") or [])
         if key_5h in favs and key_7d in favs:
             favs = [k for k in favs if k not in (key_5h, key_7d)]
@@ -963,7 +1044,7 @@ class UsageMonitorWidget(QtWidgets.QWidget):
         else:
             favs.extend([key_5h, key_7d])
         self.config["favourites"] = favs
-        save_config(self.config)
+        self._save_state(sync_before=False)
         self.update()
 
     def _favourite_entries(self) -> list[dict]:
@@ -1037,6 +1118,7 @@ class UsageMonitorWidget(QtWidgets.QWidget):
 
     def move_favourite(self, star_key: str, delta: int) -> None:
         """Move a visible favourite card up (-1) or down (+1), preserving hidden slots."""
+        self.sync_external_state(trigger_update=False)
         favs = list(self.config.get("favourites") or [])
         if delta not in (-1, 1):
             return
@@ -1061,7 +1143,7 @@ class UsageMonitorWidget(QtWidgets.QWidget):
             for slot, value in zip(slots, values):
                 favs[slot] = value
             self.config["favourites"] = favs
-            save_config(self.config)
+            self._save_state(sync_before=False)
             self.update()
             return
         if star_key not in favs:
@@ -1072,7 +1154,7 @@ class UsageMonitorWidget(QtWidgets.QWidget):
             favs.pop(idx)
             favs.insert(new_idx, star_key)
             self.config["favourites"] = favs
-            save_config(self.config)
+            self._save_state(sync_before=False)
             self.update()
 
     @QtCore.Slot(list, bool, str)
@@ -1268,7 +1350,7 @@ class UsageMonitorWidget(QtWidgets.QWidget):
         if locked:
             self._cancel_interaction(release_lease=False)
         self.config["locked"] = locked
-        save_config(self.config)
+        self._save_state()
         self._in_lock_transition = True
         try:
             if IS_WINDOWS:
@@ -1328,7 +1410,7 @@ class UsageMonitorWidget(QtWidgets.QWidget):
         self._resizing = False
         self.config["w"], self.config["h"] = self._w, self._height
         self.config["x"], self.config["y"] = self._pos
-        save_config(self.config)
+        self._save_state()
         try:
             self._sync_layout_geometry()
         finally:
@@ -1361,7 +1443,7 @@ class UsageMonitorWidget(QtWidgets.QWidget):
 
     def finish_drag(self) -> None:
         self.config["x"], self.config["y"] = self._pos
-        save_config(self.config)
+        self._save_state()
         try:
             self._sync_layout_geometry()
         finally:
@@ -1515,7 +1597,7 @@ class UsageMonitorWidget(QtWidgets.QWidget):
                 self.unsetCursor()
                 self.config["x"], self.config["y"] = self._pos
                 self.config["w"], self.config["h"] = self._w, self._height
-                save_config(self.config)
+                self._save_state()
                 try:
                     self._sync_layout_geometry()
                 finally:
@@ -1539,7 +1621,7 @@ class UsageMonitorWidget(QtWidgets.QWidget):
                 if was_grab and (move_mode(self.config) or (not IS_WINDOWS and dragged)):
                     self.config["x"], self.config["y"] = self._pos
                     self.config["w"], self.config["h"] = self._w, self._height
-                    save_config(self.config)
+                    self._save_state()
                     if dragged:
                         self._sync_layout_geometry()
             finally:
@@ -1552,6 +1634,7 @@ class UsageMonitorWidget(QtWidgets.QWidget):
         super().hideEvent(event)
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
+        self._external_timer.stop()
         self._cancel_interaction()
         super().closeEvent(event)
 
@@ -1575,9 +1658,10 @@ class UsageMonitorWidget(QtWidgets.QWidget):
 
     def handle_zone(self, name: str) -> None:
         if name in ("tab_all", "tab_favourites", "tab_credits"):
+            self.sync_external_state(trigger_update=False)
             self.config["tab"] = name[4:]
             self._scroll_y = 0
-            save_config(self.config)
+            self._save_state(sync_before=False)
             self.update()
         elif name.startswith("star_pair:"):
             parts = name[10:].split("|", 1)
@@ -1742,6 +1826,7 @@ class UsageMonitorWidget(QtWidgets.QWidget):
             )
 
     def paintEvent(self, _event: QtGui.QPaintEvent) -> None:
+        self.check_external_changes(force=False, trigger_update=False)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setRenderHint(QPainter.TextAntialiasing)
@@ -2610,7 +2695,7 @@ def show_settings(widget: "UsageMonitorWidget", worker: "CollectorWorker"):
             changed = True
         if opacity_pct is not None:
             widget.config["opacity"] = int(opacity_pct)
-            save_config(widget.config)
+            widget._save_state()
             changed = True
         if changed:
             widget.update()
@@ -2622,13 +2707,13 @@ def show_settings(widget: "UsageMonitorWidget", worker: "CollectorWorker"):
         changed = False
         if "drag_on_desktop" in values:
             widget.config["drag_on_desktop"] = bool(values["drag_on_desktop"])
-            save_config(widget.config)
+            widget._save_state()
             changed = True
         if "autostart" in values:
             want = bool(values["autostart"])
             if set_autostart(want):
                 widget.config["autostart"] = want
-                save_config(widget.config)
+                widget._save_state()
         if "locked" in values:
             widget.set_locked(bool(values["locked"]))
             changed = False
@@ -2651,6 +2736,7 @@ def show_settings(widget: "UsageMonitorWidget", worker: "CollectorWorker"):
     )
     if not getattr(window, "_usage_monitor_wired", False):
         def _changed() -> None:
+            widget._provider_config_mtime = _file_mtime(provider_config.config_path())
             widget._provider_count = provider_count()
             widget.update()
             QtCore.QMetaObject.invokeMethod(worker, "force_poll", Qt.QueuedConnection)
@@ -2688,12 +2774,12 @@ def build_menu(
 
     def _toggle_drag_on_desktop(checked: bool) -> None:
         widget.config["drag_on_desktop"] = bool(checked)
-        save_config(widget.config)
+        widget._save_state()
         widget.update()
 
     def _set_opacity(value: int) -> None:
         widget.config["opacity"] = int(value)
-        save_config(widget.config)
+        widget._save_state()
         widget.update()
 
     def _set_blur(radius: float) -> None:
@@ -2724,7 +2810,7 @@ def build_menu(
     def _set_autostart(checked: bool) -> None:
         if set_autostart(bool(checked)):
             widget.config["autostart"] = bool(checked)
-            save_config(widget.config)
+            widget._save_state()
 
     handles = build_widget_menu(
         MenuSpec(

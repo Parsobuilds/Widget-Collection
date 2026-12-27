@@ -7,7 +7,9 @@ Audio safety: the widget never starts playback by itself. Launch, folder loads a
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import ctypes
+import math
 import os
 import sys
 import tempfile
@@ -59,6 +61,7 @@ from widget_core.settings_shell import (
 )
 
 import art
+import ipc
 import library
 import loudness
 from backend import PlayerBackend, VlcBackend
@@ -89,6 +92,7 @@ STALL_S = 8.0  # Play pressed but libvlc never reached Playing: treat the file a
 SEEK_STEP_MS = 10_000
 VOLUME_STEP = 5
 VOLUME_FLASH_S = 1.5
+IPC_COMMAND_TIMEOUT_S = 2.5
 
 LOOP_LABELS: tuple[tuple[str, str], ...] = (
     ("off", "Loop: Off"),
@@ -210,6 +214,55 @@ class _LoudnessSignals(QtCore.QObject):
     measured = QtCore.Signal(str, float)
 
 
+class _CommandSignals(QtCore.QObject):
+    command_received = QtCore.Signal(object, object)
+
+
+def _qimage_to_png_bytes(image: QtGui.QImage) -> bytes | None:
+    if image.isNull():
+        return None
+    buf = QtCore.QBuffer()
+    buf.open(QtCore.QIODevice.OpenModeFlag.WriteOnly)
+    ok = image.save(buf, "PNG")
+    buf.close()
+    if not ok:
+        return None
+    data = bytes(buf.data())
+    return data if data else None
+
+
+def _require_int_param(payload: dict[str, Any], key: str) -> int:
+    if key not in payload:
+        raise ipc.IpcCommandError(f"Missing required field: {key}")
+    val = payload[key]
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ipc.IpcCommandError(f"Field {key} must be a number")
+    if isinstance(val, float) and not math.isfinite(val):
+        raise ipc.IpcCommandError(f"Field {key} must be finite")
+    return int(round(val))
+
+
+def _require_float_param(payload: dict[str, Any], key: str) -> float:
+    if key not in payload:
+        raise ipc.IpcCommandError(f"Missing required field: {key}")
+    val = payload[key]
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ipc.IpcCommandError(f"Field {key} must be a number")
+    num = float(val)
+    if not math.isfinite(num):
+        raise ipc.IpcCommandError(f"Field {key} must be finite")
+    return num
+
+
+def _require_bool_param(payload: dict[str, Any], key: str) -> bool:
+    if key not in payload:
+        raise ipc.IpcCommandError(f"Missing required field: {key}")
+    val = payload[key]
+    if not isinstance(val, bool):
+        raise ipc.IpcCommandError(f"Field {key} must be a boolean")
+    return val
+
+
 # Win32 constants for keeping the card on the desktop layer (same as Gemma/Mic Switch).
 _HWND_BOTTOM = 1
 _SWP_NOSIZE = 0x0001
@@ -232,6 +285,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
         restore: bool = True,
         loudness_measurer: Callable[[str], loudness.LoudnessMeasurement | None] | None = None,
         async_loudness: bool | None = None,
+        enable_ipc: bool = True,
     ) -> None:
         super().__init__()
         self.setWindowTitle(WINDOW_TITLE)
@@ -254,6 +308,9 @@ class NowPlayingWidget(QtWidgets.QWidget):
         )
         self._scan_cache_path = self.config_path.parent / "scan_cache.json"
         self._loudness_cache_path = self.config_path.parent / "loudness_cache.json"
+        self._ipc_path = self.config_path.parent / "ipc.json"
+        self._ipc_art: ipc.ArtPayload | None = None
+        self._ipc_server: ipc.NowPlayingIpcServer | None = None
         self._loudness_cache = loudness.LoudnessCache(self._loudness_cache_path)
         self._ffmpeg_available = loudness_measurer is not None or (loudness.find_ffmpeg() is not None)
 
@@ -288,6 +345,11 @@ class NowPlayingWidget(QtWidgets.QWidget):
         self._scan_signals.finished.connect(self._on_scan_finished)
         self._loudness_signals = _LoudnessSignals()
         self._loudness_signals.measured.connect(self._on_loudness_measured)
+        self._command_signals = _CommandSignals(self)
+        self._command_signals.command_received.connect(
+            self._handle_ipc_command,
+            Qt.ConnectionType.QueuedConnection,
+        )
         self._loudness_scanner = loudness.LoudnessScanner(
             self._loudness_cache,
             self._emit_loudness_measured,
@@ -404,6 +466,17 @@ class NowPlayingWidget(QtWidgets.QWidget):
             register_widget(self.spec)
         if restore:
             self._restore_session()
+        if enable_ipc:
+            try:
+                self._ipc_server = ipc.NowPlayingIpcServer(
+                    self._ipc_path,
+                    self._dispatch_ipc_command,
+                    initial_state=self.state_snapshot(),
+                    initial_art=self._ipc_art,
+                )
+                self._ipc_server.start()
+            except Exception:
+                self._ipc_server = None
 
     # ------------------------------------------------------------------ setup
     def _place_from_config(self) -> None:
@@ -555,6 +628,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
         self.playlist.set_shuffle(bool(enabled))
         self.save_config()
         self.menu_handles.sync()
+        self._publish_ipc_state()
 
     def set_loop_mode(self, mode: str) -> None:
         """Select exactly one loop mode; re-sync so the three items act as radio buttons."""
@@ -564,6 +638,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
         self.playlist.set_loop_mode(mode)
         self.save_config()
         self.menu_handles.sync()
+        self._publish_ipc_state()
 
     def _choose_background(self) -> None:
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
@@ -713,6 +788,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
         nx, ny, nw, nh = native_window_rect(self)
         self.layout_lock.sync_widget_geometry(self._lock_key(), nx, ny, nw, nh)
         self.menu_handles.sync()
+        self._publish_ipc_state()
         self.update()
 
     # ---------------------------------------------------------------- folders
@@ -727,6 +803,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
             self.config["default_folder"] = picked
             self.save_config()
             self.menu_handles.sync()
+            self._publish_ipc_state()
 
     def set_current_as_default(self) -> None:
         folder = str(self.config.get("folder", ""))
@@ -734,6 +811,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
             self.config["default_folder"] = folder
             self.save_config()
             self.menu_handles.sync()
+            self._publish_ipc_state()
 
     def play_default_folder(self) -> None:
         """Load the default folder, paused. The user presses Play explicitly."""
@@ -774,6 +852,8 @@ class NowPlayingWidget(QtWidgets.QWidget):
         self.load_failed = False
         self._error_paths.clear()
         self.track_info = None
+        self._set_empty_art()
+        self._publish_ipc_state()
         self.update()
 
         cache_path = self._scan_cache_path
@@ -807,6 +887,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
         if first is None:
             self.track_info = None
             self._set_empty_art()
+            self._publish_ipc_state()
             self.update()
             return
         loaded = self.playlist.advance_skipping_unreadable(self._load_track, start_current=True)
@@ -825,6 +906,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
             and tracks
         ):
             self._enqueue_playlist_loudness(loaded)
+        self._publish_ipc_state()
         self.update()
 
     # --------------------------------------------------------------- loudness
@@ -871,6 +953,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
         self._apply_track_gain(current)
         if flag and self._async_loudness:
             self._enqueue_playlist_loudness(current)
+        self._publish_ipc_state()
 
     def set_target_lufs(self, value: float) -> None:
         """Update target playback loudness (LUFS) and recompute current track gain from cache."""
@@ -879,6 +962,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
         self._loudness_scanner.set_target_lufs(clamped)
         self.save_config()
         self._apply_track_gain(self.playlist.current_track())
+        self._publish_ipc_state()
 
     def _apply_track_gain(self, path: str | None) -> None:
         if not path or not self.config.get("normalize_volume", True):
@@ -914,8 +998,141 @@ class NowPlayingWidget(QtWidgets.QWidget):
                 self.backend.gain_db = gain_db
 
     # --------------------------------------------------------------- playback
+    def _set_ipc_art(self, payload: ipc.ArtPayload | None) -> None:
+        self._ipc_art = payload
+        if self._ipc_server is not None:
+            self._ipc_server.update_art(payload)
+
+    def _build_ipc_art(
+        self,
+        kind: str,
+        payload: Any,
+        *,
+        fallback_seed: str = "Track",
+    ) -> ipc.ArtPayload | None:
+        if kind == "empty":
+            return None
+        raw_bytes: bytes | None = None
+        if kind == "embedded" and isinstance(payload, (bytes, bytearray, memoryview)) and len(payload) > 0:
+            raw_bytes = bytes(payload)
+        elif kind == "file" and payload:
+            try:
+                raw_bytes = Path(payload).read_bytes()
+            except OSError:
+                raw_bytes = None
+        if raw_bytes:
+            img = QtGui.QImage.fromData(raw_bytes)
+            if not img.isNull():
+                mime = ipc.detect_image_mime(raw_bytes)
+                if mime is not None:
+                    return ipc.make_art_payload(raw_bytes, mime)
+                png = _qimage_to_png_bytes(img)
+                if png:
+                    return ipc.make_art_payload(png, "image/png")
+        seed = str(payload) if kind == "generated" and payload is not None else fallback_seed
+        cover_img = art.generate_cover_pixmap(seed, size=256, empty=False).toImage()
+        png = _qimage_to_png_bytes(cover_img)
+        if png:
+            return ipc.make_art_payload(png, "image/png")
+        return None
+
+    def state_snapshot(self) -> dict[str, Any]:
+        has_track = self.has_track()
+        info = self.track_info if has_track else None
+        position_ms = 0
+        duration_ms = 0
+        if has_track:
+            position_ms = max(0, int(self.backend.get_time()))
+            duration_ms = max(0, int(self.backend.length() or (info.duration_ms if info else 0)))
+        art_payload = self._ipc_art if has_track else None
+        return {
+            "status": self.status(),
+            "title": info.title if info else "",
+            "artist": info.artist if info else "",
+            "album": info.album if info else "",
+            "track": info.path if info else "",
+            "folder": str(self.config.get("folder", "")),
+            "default_folder": str(self.config.get("default_folder", "")),
+            "position_ms": position_ms,
+            "duration_ms": duration_ms,
+            "volume": int(self.config.get("volume", 80)),
+            "shuffle": bool(self.config.get("shuffle", False)),
+            "loop_mode": str(self.config.get("loop_mode", "off")),
+            "normalize_volume": bool(self.config.get("normalize_volume", True)),
+            "target_lufs": float(self.config.get("target_lufs", loudness.DEFAULT_TARGET_LUFS)),
+            "track_index": int(self.playlist.index) if has_track else -1,
+            "track_count": len(self.playlist.tracks),
+            "has_art": art_payload is not None,
+            "art_etag": art_payload.etag if art_payload is not None else "",
+        }
+
+    def _publish_ipc_state(self) -> dict[str, Any]:
+        snap = self.state_snapshot()
+        if self._ipc_server is not None:
+            self._ipc_server.update_state(snap)
+        return snap
+
+    def _dispatch_ipc_command(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if getattr(self, "_shut_down", False):
+            raise ipc.IpcCommandError("Widget is shutting down", status_code=503)
+        fut: concurrent.futures.Future[dict[str, Any]] = concurrent.futures.Future()
+        self._command_signals.command_received.emit(payload, fut)
+        return fut.result(timeout=IPC_COMMAND_TIMEOUT_S)
+
+    @QtCore.Slot(object, object)
+    def _handle_ipc_command(self, payload: Any, future: Any) -> None:
+        if future.done():
+            return
+        try:
+            if getattr(self, "_shut_down", False):
+                future.set_exception(ipc.IpcCommandError("Widget is shutting down", status_code=503))
+                return
+            state = self._execute_ipc_command(payload)
+            future.set_result(state)
+        except Exception as exc:
+            future.set_exception(exc)
+
+    def _execute_ipc_command(self, payload: dict[str, Any]) -> dict[str, Any]:
+        action = payload.get("action")
+        if not isinstance(action, str) or not action.strip():
+            raise ipc.IpcCommandError("Missing or invalid action")
+        action = action.strip()
+        if action == "toggle_play":
+            self.toggle_play()
+        elif action == "play":
+            self.play()
+        elif action == "pause":
+            self.pause()
+        elif action == "next":
+            self.next_track()
+        elif action == "prev":
+            self.prev_track()
+        elif action == "seek":
+            self.seek_to(_require_int_param(payload, "position_ms"))
+        elif action == "seek_relative":
+            self.seek_relative(_require_int_param(payload, "delta_ms"))
+        elif action == "set_volume":
+            self.set_volume(_require_int_param(payload, "volume"))
+        elif action == "set_shuffle":
+            self.set_shuffle(_require_bool_param(payload, "enabled"))
+        elif action == "set_loop_mode":
+            mode = payload.get("mode")
+            if not isinstance(mode, str) or mode not in library.LOOP_MODES:
+                raise ipc.IpcCommandError(f"Invalid loop mode: {mode!r}")
+            self.set_loop_mode(mode)
+        elif action == "set_normalize_volume":
+            self.set_normalize_volume(_require_bool_param(payload, "enabled"))
+        elif action == "set_target_lufs":
+            self.set_target_lufs(_require_float_param(payload, "lufs"))
+        elif action == "play_default_folder":
+            self.play_default_folder()
+        else:
+            raise ipc.IpcCommandError(f"Unknown action: {action!r}")
+        return self._publish_ipc_state()
+
     def _set_empty_art(self) -> None:
         self._art_pixmap = art.load_art_pixmap("empty", "", size=52, radius=6.0)
+        self._set_ipc_art(None)
 
     def _load_track(self, path: str) -> bool:
         """Load ``path`` paused; refresh metadata and art. Returns False if unreadable."""
@@ -929,12 +1146,15 @@ class NowPlayingWidget(QtWidgets.QWidget):
         try:
             kind, payload = library.resolve_track_art(self.track_info)
             self._art_pixmap = art.load_art_pixmap(kind, payload, size=52, radius=6.0)
+            self._set_ipc_art(self._build_ipc_art(kind, payload, fallback_seed=self.track_info.title))
         except Exception:
             self._art_pixmap = art.load_art_pixmap("generated", self.track_info.title, size=52, radius=6.0)
+            self._set_ipc_art(self._build_ipc_art("generated", self.track_info.title, fallback_seed=self.track_info.title))
         self.config["track"] = path
         self.config["position_s"] = 0.0
         self._save_timer.start()
         self._last_pos_ms = -1
+        self._publish_ipc_state()
         return True
 
     def _stop_playback(self) -> None:
@@ -945,16 +1165,29 @@ class NowPlayingWidget(QtWidgets.QWidget):
     def has_track(self) -> bool:
         return self.track_info is not None and self.backend.available
 
+    def play(self) -> None:
+        if not self.has_track() or self.playing:
+            return
+        self.playing = self._start_playback()
+        self._publish_ipc_state()
+        self.update()
+
+    def pause(self) -> None:
+        if not self.has_track() or not self.playing:
+            return
+        self.backend.pause()
+        self.playing = False
+        self._save_position()
+        self._publish_ipc_state()
+        self.update()
+
     def toggle_play(self) -> None:
         if not self.has_track():
             return
         if self.playing:
-            self.backend.pause()
-            self.playing = False
-            self._save_position()
+            self.pause()
         else:
-            self.playing = self._start_playback()
-        self.update()
+            self.play()
 
     def seek_relative(self, delta_ms: int) -> None:
         if not self.has_track():
@@ -965,6 +1198,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
         if length > 0:
             target = min(target, length)
         self.backend.set_time(target)
+        self._publish_ipc_state()
         self.update()
 
     def seek_to(self, ms: int) -> None:
@@ -975,6 +1209,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
         if length > 0:
             target = min(target, length)
         self.backend.set_time(target)
+        self._publish_ipc_state()
         self.update()
 
     def _step(self, direction: int) -> None:
@@ -985,6 +1220,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
         self.playing = False
         if was_playing:
             self.playing = self._start_playback()
+        self._publish_ipc_state()
         self.update()
 
     def next_track(self) -> None:
@@ -1010,6 +1246,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
         self.backend.volume = vol
         self._volume_flash_until = time.monotonic() + VOLUME_FLASH_S
         self._save_timer.start()
+        self._publish_ipc_state()
         QTimer.singleShot(int(VOLUME_FLASH_S * 1000) + 50, self.update)
         self.update()
 
@@ -1021,6 +1258,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
             self.playing = False
         elif was_playing:
             self.playing = self._start_playback()
+        self._publish_ipc_state()
         self.update()
 
     def _on_track_error(self) -> None:
@@ -1039,6 +1277,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
                 self._set_empty_art()
         else:
             self.playing = self._start_playback()
+        self._publish_ipc_state()
         self.update()
 
     def _start_playback(self) -> bool:
@@ -1049,6 +1288,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
 
     def _poll(self) -> None:
         if not self.has_track():
+            self._publish_ipc_state()
             return
         if self.playing and self.backend.is_playing():
             self._saw_playing = True
@@ -1071,6 +1311,7 @@ class NowPlayingWidget(QtWidgets.QWidget):
                 self._on_track_ended()
             return
         pos = self.backend.get_time()
+        self._publish_ipc_state()
         if pos // 1000 != self._last_pos_ms // 1000 or self._seeking:
             self._last_pos_ms = pos
             self.update()
@@ -1543,6 +1784,12 @@ class NowPlayingWidget(QtWidgets.QWidget):
         self._poll_timer.stop()
         self._position_timer.stop()
         self._surface_timer.stop()
+        if self._ipc_server is not None:
+            try:
+                self._ipc_server.stop()
+            except Exception:
+                pass
+            self._ipc_server = None
         try:
             self._save_position()
             self.save_config()
@@ -1591,6 +1838,7 @@ def run_selftest() -> int:
             backend_factory=_dummy_audio_backend,
             async_scan=False,
             restore=False,
+            enable_ipc=False,
         )
         try:
             img = w.grab()
