@@ -485,6 +485,572 @@ class SyncServerTest(unittest.TestCase):
                 f"Hardcoded local developer path found in {path.relative_to(COMPANION_DIR)}",
             )
 
+    def test_privileged_routes_require_configured_token_and_valid_bearer(self) -> None:
+        client = sync_server.app.test_client()
+        privileged_endpoints = [
+            ("/api/local-models/toggle", {"host_id": "local", "backend": "ollama", "model_id": "m", "action": "on"}),
+            ("/api/local-models/daemon", {"host_id": "local", "backend": "ollama", "action": "on"}),
+            ("/api/local-models/unload-all", {"host_id": "local"}),
+            ("/api/prep/gaming", {}),
+            ("/api/prep/obs", {}),
+            ("/api/keepawake", {"enabled": True}),
+            ("/api/desktop-widgets/DesktopMonitor/restart", {}),
+            ("/api/layout-lock", {"locked": True}),
+            ("/api/layout-lock/rearrange", {}),
+            ("/api/services/restart", {"host_id": "local", "service": "DesktopMonitor"}),
+            ("/api/services/heal", {"host_id": "local"}),
+            ("/api/now-playing/command", {"action": "play"}),
+            ("/api/desktop-monitor/recording", {"enabled": True}),
+            ("/api/desktop-monitor/snapshot", {}),
+        ]
+        sync_server.WIDGET_SYNC_TOKEN = ""
+        for path, payload in privileged_endpoints:
+            resp = client.post(path, json=payload, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+            self.assertEqual(resp.status_code, 403, f"Expected 403 without token on {path}")
+            self.assertIn("token", (resp.get_json().get("error") or "").lower())
+
+        sync_server.WIDGET_SYNC_TOKEN = "secret-admin-token"
+        for path, payload in privileged_endpoints:
+            resp_bad = client.post(
+                path,
+                json=payload,
+                headers={"Authorization": "Bearer wrong-token"},
+                environ_base={"REMOTE_ADDR": "127.0.0.1"},
+            )
+            self.assertEqual(resp_bad.status_code, 401, f"Expected 401 with wrong token on {path}")
+
+    def test_goals_and_todo_full_crud_with_real_managers(self) -> None:
+        client = sync_server.app.test_client()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            todo_path = tmp_dir / "To Do List.txt"
+            todo_bak = tmp_dir / "To Do List.txt.bak"
+            goals_path = tmp_dir / "Goals.json"
+            goals_bak = tmp_dir / "Goals.json.bak"
+            with mock.patch.object(sync_server, "SUITE_TODO_PATH", todo_path), \
+                    mock.patch.object(sync_server, "SUITE_TODO_BAK", todo_bak), \
+                    mock.patch.object(sync_server, "SUITE_GOALS_PATH", goals_path), \
+                    mock.patch.object(sync_server, "SUITE_GOALS_BAK", goals_bak):
+                # Add two goals
+                r_add1 = client.post(
+                    "/api/goals/add",
+                    json={
+                        "title": "Ship Rust Theme",
+                        "target": "100% pass",
+                        "deadline": "2026-12-31",
+                        "priority": 1,
+                    },
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(r_add1.status_code, 201)
+                g1_id = r_add1.get_json()["goal"]["id"]
+
+                r_add2 = client.post(
+                    "/api/goals/add",
+                    json={"title": "Second Goal", "priority": 2},
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(r_add2.status_code, 201)
+                g2_id = r_add2.get_json()["goal"]["id"]
+
+                # Add step + update goal fields
+                r_step = client.post(
+                    "/api/goals/add-step",
+                    json={"goal_id": g1_id, "text": "Wire all routes"},
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(r_step.status_code, 201)
+
+                r_upd = client.post(
+                    "/api/goals/update",
+                    json={"goal_id": g1_id, "fields": {"why": "Better mobile UX"}},
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(r_upd.status_code, 200)
+                self.assertEqual(r_upd.get_json()["goal"]["why"], "Better mobile UX")
+
+                # GET /api/goals verifies todays_focus + today_focus + deadline/target
+                r_get = client.get("/api/goals", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+                self.assertEqual(r_get.status_code, 200)
+                gdata = r_get.get_json()
+                self.assertEqual(gdata["count"], 2)
+                self.assertIsNotNone(gdata["todays_focus"])
+                self.assertIsNotNone(gdata["today_focus"])
+                self.assertEqual(gdata["todays_focus"]["goal_id"], g1_id)
+                first_goal = next(g for g in gdata["goals"] if g["id"] == g1_id)
+                self.assertEqual(first_goal["deadline"], "2026-12-31")
+                self.assertEqual(first_goal["target"], "100% pass")
+
+                # Step stuck, note, log, send-to-tasks, toggle-step
+                r_stuck = client.post(
+                    "/api/goals/step-stuck",
+                    json={"goal_id": g1_id, "step_number": 1, "stuck": True},
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(r_stuck.status_code, 200)
+                self.assertTrue(r_stuck.get_json()["stuck"])
+
+                r_note = client.post(
+                    "/api/goals/step-note",
+                    json={"goal_id": g1_id, "step_number": 1, "text": "Check IPC"},
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(r_note.status_code, 200)
+
+                r_log = client.post(
+                    "/api/goals/step-log",
+                    json={"goal_id": g1_id, "step_number": 1, "note_text": "Verified", "done": False},
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(r_log.status_code, 200)
+
+                r_send = client.post(
+                    "/api/goals/send-to-tasks",
+                    json={"goal_id": g1_id, "step_number": 1},
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(r_send.status_code, 200)
+                self.assertTrue(r_send.get_json()["success"])
+
+                r_toggle = client.post(
+                    "/api/goals/toggle-step",
+                    json={"goal_id": g1_id, "step_number": 1, "done": True, "learned": "All clean"},
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(r_toggle.status_code, 200)
+                self.assertTrue(r_toggle.get_json()["done"])
+
+                # Reorder, finish, include_done, log-target (invalid target -> 400), undo
+                r_reord = client.post(
+                    "/api/goals/reorder",
+                    json={"goal_ids": [g2_id, g1_id]},
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(r_reord.status_code, 200)
+
+                r_fin = client.post(
+                    "/api/goals/finish",
+                    json={"goal_id": g1_id},
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(r_fin.status_code, 200)
+                self.assertEqual(r_fin.get_json()["goal"]["status"], "done")
+
+                r_with_done = client.get("/api/goals?include_done=true", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+                self.assertEqual(r_with_done.get_json()["count"], 2)
+
+                r_tlog = client.post(
+                    "/api/goals/log-target",
+                    json={"goal_id": g2_id, "target_name": "missing", "value": "bad"},
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(r_tlog.status_code, 400)
+
+                r_gundo = client.post("/api/goals/undo", json={}, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+                self.assertEqual(r_gundo.status_code, 200)
+                self.assertTrue(r_gundo.get_json()["undone"])
+
+                # To-Do CRUD: add another, reorder, toggle, clear-done, undo, convert-notes
+                r_tadd = client.post("/api/todo/add", json={"text": "Second task"}, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+                self.assertEqual(r_tadd.status_code, 200)
+
+                r_treord = client.post(
+                    "/api/todo/reorder",
+                    json={"id": 2, "to_position": 1},
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(r_treord.status_code, 200)
+                self.assertTrue(r_treord.get_json()["success"])
+
+                client.post("/api/todo/toggle", json={"id": 1, "done": True}, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+                r_clear = client.post("/api/todo/clear-done", json={}, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+                self.assertEqual(r_clear.status_code, 200)
+                self.assertEqual(r_clear.get_json()["cleared_count"], 1)
+
+                r_tundo = client.post("/api/todo/undo", json={}, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+                self.assertEqual(r_tundo.status_code, 200)
+                self.assertTrue(r_tundo.get_json()["undone"])
+
+                r_conv = client.post("/api/todo/convert-notes", json={}, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+                self.assertEqual(r_conv.status_code, 200)
+                self.assertIn("converted_count", r_conv.get_json())
+
+    def test_now_playing_ipc_proxy(self) -> None:
+        import urllib.error
+
+        client = sync_server.app.test_client()
+        sync_server.WIDGET_SYNC_TOKEN = "np-token"
+        auth = {"Authorization": "Bearer np-token"}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            suite_dir = Path(tmp)
+            ipc_file = suite_dir / "NowPlaying" / "ipc.json"
+            ipc_file.parent.mkdir(parents=True, exist_ok=True)
+
+            with mock.patch.object(sync_server, "SUITE_DATA_DIR", suite_dir):
+                # 1. Offline when ipc.json missing
+                r_off = client.get("/api/now-playing", headers=auth, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+                self.assertEqual(r_off.status_code, 200)
+                self.assertEqual(r_off.get_json(), {"available": False, "status": "offline"})
+
+                # 2. Reject non-127.0.0.1 host
+                ipc_file.write_text(
+                    json.dumps({"host": "192.168.1.99", "port": 51234, "token": "abc"}),
+                    encoding="utf-8",
+                )
+                r_badhost = client.get("/api/now-playing", headers=auth, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+                self.assertEqual(r_badhost.status_code, 200)
+                self.assertFalse(r_badhost.get_json()["available"])
+                r_cmd_badhost = client.post(
+                    "/api/now-playing/command",
+                    json={"action": "play"},
+                    headers=auth,
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(r_cmd_badhost.status_code, 503)
+
+                # 3. Valid ipc.json
+                ipc_file.write_text(
+                    json.dumps({"host": "127.0.0.1", "port": 51234, "token": "ipc-secret"}),
+                    encoding="utf-8",
+                )
+
+                class _FakeResp:
+                    def __init__(self, body: bytes, status: int = 200, headers: dict | None = None):
+                        self._body = body
+                        self.status = status
+                        self.headers = headers or {}
+
+                    def read(self) -> bytes:
+                        return self._body
+
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, *args):
+                        return False
+
+                def _fake_urlopen(req, timeout=2.0):
+                    self.assertEqual(req.headers.get("Authorization"), "Bearer ipc-secret")
+                    if req.full_url.endswith("/state"):
+                        return _FakeResp(json.dumps({"status": "playing", "title": "Track 1"}).encode("utf-8"))
+                    if req.full_url.endswith("/art"):
+                        if req.headers.get("If-none-match") == '"etag-1"' or req.headers.get("If-None-Match") == '"etag-1"':
+                            raise urllib.error.HTTPError(req.full_url, 304, "Not Modified", {"ETag": '"etag-1"'}, None)
+                        return _FakeResp(b"\xff\xd8\xff", 200, {"Content-Type": "image/jpeg", "ETag": '"etag-1"'})
+                    if req.full_url.endswith("/command"):
+                        return _FakeResp(json.dumps({"ok": True, "action": "toggle_play"}).encode("utf-8"), 200)
+                    raise AssertionError(f"Unexpected URL: {req.full_url}")
+
+                with mock.patch.object(sync_server.urllib.request, "urlopen", side_effect=_fake_urlopen):
+                    r_on = client.get("/api/now-playing", headers=auth, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+                    self.assertEqual(r_on.status_code, 200)
+                    self.assertTrue(r_on.get_json()["available"])
+                    self.assertEqual(r_on.get_json()["title"], "Track 1")
+
+                    r_art = client.get("/api/now-playing/art", headers=auth, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+                    self.assertEqual(r_art.status_code, 200)
+                    self.assertEqual(r_art.data, b"\xff\xd8\xff")
+                    self.assertEqual(r_art.headers.get("ETag"), '"etag-1"')
+
+                    r_art304 = client.get(
+                        "/api/now-playing/art",
+                        headers={**auth, "If-None-Match": '"etag-1"'},
+                        environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                    )
+                    self.assertEqual(r_art304.status_code, 304)
+
+                    r_cmd = client.post(
+                        "/api/now-playing/command",
+                        json={"action": "toggle_play"},
+                        headers=auth,
+                        environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                    )
+                    self.assertEqual(r_cmd.status_code, 200)
+                    self.assertTrue(r_cmd.get_json()["ok"])
+
+                    r_bad_act = client.post(
+                        "/api/now-playing/command",
+                        json={"action": "exec_shell"},
+                        headers=auth,
+                        environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                    )
+                    self.assertEqual(r_bad_act.status_code, 400)
+
+    def test_local_models_prep_and_keepawake_routes(self) -> None:
+        client = sync_server.app.test_client()
+        sync_server.WIDGET_SYNC_TOKEN = "lm-token"
+        auth = {"Authorization": "Bearer lm-token"}
+
+        fake_ctrl = mock.MagicMock()
+        fake_ctrl.get_status.return_value = {"hosts": [], "game_active": None, "obs_running": False}
+        fake_ctrl.toggle_model.return_value = (202, {"status": "loading", "model_id": "llama3"})
+        fake_ctrl.toggle_daemon.return_value = (200, {"status": "started", "backend": "ollama"})
+        fake_ctrl.unload_all_host.return_value = {"host_id": "local", "unloaded_models": ["llama3"], "llama_stopped": True, "stopped_pids": [], "errors": []}
+
+        with mock.patch.object(sync_server, "get_local_model_controller", return_value=fake_ctrl), \
+                mock.patch.object(sync_server.prep_keepawake, "prep_for_mode", return_value=(200, {"success": True, "mode": "gaming"})) as mock_prep, \
+                mock.patch.object(sync_server.prep_keepawake, "get_keepawake_status", return_value={"active": False, "running": False, "pids": []}), \
+                mock.patch.object(sync_server.prep_keepawake, "set_keepawake", return_value=(200, {"success": True, "active": True})):
+            r_stat = client.get("/api/local-models?refresh=true", headers=auth, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+            self.assertEqual(r_stat.status_code, 200)
+            fake_ctrl.get_status.assert_called_once_with(refresh_vault=True)
+
+            r_tog = client.post(
+                "/api/local-models/toggle",
+                json={"host_id": "local", "backend": "ollama", "model_id": "llama3", "action": "on", "force_swap": True},
+                headers=auth,
+                environ_base={"REMOTE_ADDR": "127.0.0.1"},
+            )
+            self.assertEqual(r_tog.status_code, 202)
+            fake_ctrl.toggle_model.assert_called_once_with(
+                host_id="local", backend="ollama", model_id="llama3", action="on", force_swap=True, confirm_paseo=False
+            )
+
+            r_dae = client.post(
+                "/api/local-models/daemon",
+                json={"host_id": "local", "backend": "ollama", "action": "on"},
+                headers=auth,
+                environ_base={"REMOTE_ADDR": "127.0.0.1"},
+            )
+            self.assertEqual(r_dae.status_code, 200)
+
+            r_unl = client.post(
+                "/api/local-models/unload-all",
+                json={"host_id": "local", "include_llama": False},
+                headers=auth,
+                environ_base={"REMOTE_ADDR": "127.0.0.1"},
+            )
+            self.assertEqual(r_unl.status_code, 200)
+            fake_ctrl.unload_all_host.assert_called_once_with("local", include_llama=False)
+
+            r_game = client.post("/api/prep/gaming", json={}, headers=auth, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+            self.assertEqual(r_game.status_code, 200)
+            self.assertEqual(mock_prep.call_args[0][0], "gaming")
+
+            r_obs = client.post(
+                "/api/prep/obs",
+                json={"stop_llama": True, "min_free_mb": 6144},
+                headers=auth,
+                environ_base={"REMOTE_ADDR": "127.0.0.1"},
+            )
+            self.assertEqual(r_obs.status_code, 200)
+            self.assertEqual(mock_prep.call_args[0][0], "obs")
+            self.assertTrue(mock_prep.call_args[1]["stop_llama"])
+            self.assertEqual(mock_prep.call_args[1]["min_free_mb"], 6144)
+
+            r_ka_get = client.get("/api/keepawake", headers=auth, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+            self.assertEqual(r_ka_get.status_code, 200)
+            self.assertFalse(r_ka_get.get_json()["active"])
+
+            r_ka_set = client.post("/api/keepawake", json={"enabled": True}, headers=auth, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+            self.assertEqual(r_ka_set.status_code, 200)
+            self.assertTrue(r_ka_set.get_json()["active"])
+
+    def test_desktop_widgets_layout_lock_services_and_usage_routes(self) -> None:
+        client = sync_server.app.test_client()
+        sync_server.WIDGET_SYNC_TOKEN = "ctl-token"
+        auth = {"Authorization": "Bearer ctl-token"}
+
+        with mock.patch.object(sync_server.desktop_control, "list_desktop_widgets", return_value=[{"id": "DesktopMonitor", "running": True}]), \
+                mock.patch.object(sync_server.desktop_control, "get_layout_lock_status", return_value={"available": True, "locked": False}), \
+                mock.patch.object(sync_server.desktop_control, "control_desktop_widget", return_value=(200, {"success": True, "action": "restart"})), \
+                mock.patch.object(sync_server.desktop_control, "set_layout_lock", return_value=(200, {"success": True, "locked": True})), \
+                mock.patch.object(sync_server.desktop_control, "open_rearrange", return_value=(200, {"success": True})), \
+                mock.patch.object(sync_server.desktop_control, "restart_service", return_value=(200, {"success": True, "service": "DesktopMonitor"})), \
+                mock.patch.object(sync_server.desktop_control, "heal_services", return_value=(200, {"success": True, "healed": ["NowPlaying"]})), \
+                mock.patch.object(sync_server.desktop_control, "usage_toggle_star", return_value=(200, {"success": True, "starred": True, "favourites": ["p1:m1"]})), \
+                mock.patch.object(sync_server.desktop_control, "usage_reorder_favourite", return_value=(200, {"success": True, "favourites": ["p1:m1"]})), \
+                mock.patch.object(sync_server.desktop_control, "usage_set_provider_enabled", return_value=(200, {"success": True, "instance_id": "p1", "enabled": False})):
+            r_dw = client.get("/api/desktop-widgets", headers=auth, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+            self.assertEqual(r_dw.status_code, 200)
+            self.assertIn("widgets", r_dw.get_json())
+            self.assertIn("layout_lock", r_dw.get_json())
+
+            r_ctrl = client.post("/api/desktop-widgets/DesktopMonitor/restart", json={}, headers=auth, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+            self.assertEqual(r_ctrl.status_code, 200)
+
+            r_ll_get = client.get("/api/layout-lock", headers=auth, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+            self.assertEqual(r_ll_get.status_code, 200)
+
+            r_ll_set = client.post("/api/layout-lock", json={"locked": True}, headers=auth, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+            self.assertEqual(r_ll_set.status_code, 200)
+            self.assertTrue(r_ll_set.get_json()["locked"])
+
+            r_rearr = client.post("/api/layout-lock/rearrange", json={}, headers=auth, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+            self.assertEqual(r_rearr.status_code, 200)
+
+            r_sres = client.post("/api/services/restart", json={"service": "DesktopMonitor"}, headers=auth, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+            self.assertEqual(r_sres.status_code, 200)
+
+            r_sheal = client.post("/api/services/heal", json={}, headers=auth, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+            self.assertEqual(r_sheal.status_code, 200)
+
+            r_star = client.post("/api/usage-monitor/star", json={"star_key": "p1:m1"}, headers=auth, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+            self.assertEqual(r_star.status_code, 200)
+            self.assertTrue(r_star.get_json()["starred"])
+
+            r_fav = client.post("/api/usage-monitor/favourite-reorder", json={"star_key": "p1:m1", "delta": -1}, headers=auth, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+            self.assertEqual(r_fav.status_code, 200)
+
+            r_prov = client.post("/api/usage-monitor/provider-enabled", json={"instance_id": "p1", "enabled": False}, headers=auth, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+            self.assertEqual(r_prov.status_code, 200)
+
+        # Verify default _collect_local_services includes NowPlaying and marks allowlisted widgets restartable
+        with mock.patch.object(sync_server.psutil, "process_iter", return_value=[]):
+            svcs = sync_server._collect_local_services()
+        by_id = {s["id"]: s for s in svcs}
+        self.assertIn("NowPlaying", by_id)
+        for wid in ("DesktopMonitor", "TodoWidget", "UsageMonitor", "NowPlaying"):
+            self.assertTrue(by_id[wid]["restartable"])
+
+    def test_wallpapers_and_background_fit_mode_image_path_validation(self) -> None:
+        client = sync_server.app.test_client()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            wp_dir = tmp_dir / "wallpapers"
+            other_dir = tmp_dir / "outside"
+            wp_dir.mkdir()
+            other_dir.mkdir()
+            good_img = wp_dir / "rust.png"
+            bad_img = other_dir / "secret.png"
+            good_img.write_bytes(b"\x89PNG\r\n\x1a\n")
+            bad_img.write_bytes(b"\x89PNG\r\n\x1a\n")
+            bg_path = tmp_dir / "widget_background.json"
+
+            sync_server.SYNC_CONFIG = {"wallpaper_dirs": [str(wp_dir)]}
+            with mock.patch.object(sync_server, "SUITE_BG_CONFIG", bg_path):
+                r_wp = client.get("/api/wallpapers", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+                self.assertEqual(r_wp.status_code, 200)
+                wps = r_wp.get_json()["wallpapers"]
+                self.assertEqual(len(wps), 1)
+                self.assertEqual(wps[0]["name"], "rust.png")
+
+                # Valid fit_mode + image_path inside wallpaper_dirs
+                r_ok = client.post(
+                    "/api/widget-background",
+                    json={"fit_mode": "desktop", "image_path": str(good_img)},
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(r_ok.status_code, 200)
+                self.assertEqual(r_ok.get_json()["fit_mode"], "desktop")
+                self.assertEqual(r_ok.get_json()["image_path"], str(good_img.resolve()))
+
+                # Clear image_path with empty string
+                r_clr = client.post(
+                    "/api/widget-background",
+                    json={"image_path": ""},
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(r_clr.status_code, 200)
+                self.assertEqual(r_clr.get_json()["image_path"], "")
+
+                # Reject invalid fit_mode
+                r_bad_fit = client.post(
+                    "/api/widget-background",
+                    json={"fit_mode": "stretch_weird"},
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(r_bad_fit.status_code, 400)
+
+                # Reject image_path outside wallpaper_dirs
+                r_bad_img = client.post(
+                    "/api/widget-background",
+                    json={"image_path": str(bad_img)},
+                    environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                )
+                self.assertEqual(r_bad_img.status_code, 400)
+
+    def test_desktop_monitor_hidden_drives_gpu_temp_recording_and_snapshot(self) -> None:
+        client = sync_server.app.test_client()
+        sync_server.WIDGET_SYNC_TOKEN = "dm-token"
+        auth = {"Authorization": "Bearer dm-token"}
+
+        fake_poller = mock.MagicMock()
+        fake_poller.get_snapshot.return_value = {
+            "online": True,
+            "host": "test-pc",
+            "cpu_load": 12.0,
+            "cpu_temp": 48.0,
+            "gpu_load": 20.0,
+            "gpu_temp": 55.0,
+            "vram_used": 2.0,
+            "ram_used": 8.0,
+            "ram_pct": 50.0,
+            "disks": [
+                {"mount": "C:\\", "total_gb": 500.0, "free_gb": 100.0, "used_pct": 80.0},
+                {"mount": "D:\\", "total_gb": 1000.0, "free_gb": 400.0, "used_pct": 60.0},
+            ],
+            "disk_io": [{"drive": "PhysicalDrive0", "read_mb_s": 1.2, "write_mb_s": 0.4}],
+        }
+        fake_poller.get_history.return_value = [
+            {"timestamp": "12:00:00", "cpu_load": 12.0, "cpu_temp": 48.0, "gpu_load": 20.0, "gpu_temp": 55.0, "ram_pct": 50.0}
+        ]
+
+        dm_cfg = {
+            "hidden_drives": ["d:/"],
+            "log_recording": True,
+            "disk_alert_enabled": True,
+            "disk_alert_gb": 25.0,
+            "show_disk_io": True,
+        }
+        with mock.patch.object(sync_server, "get_poller", return_value=fake_poller), \
+                mock.patch.object(sync_server.desktop_control, "desktop_monitor_config_get", return_value=dm_cfg), \
+                mock.patch.object(sync_server.desktop_control, "desktop_monitor_set_recording", return_value=(200, {"success": True, "log_recording": True})), \
+                mock.patch.object(sync_server.desktop_control, "desktop_monitor_snapshot_now", return_value=(200, {"success": True, "row": {"gpu_temp": 55.0}})):
+            r_dm = client.get("/api/desktop-monitor", headers=auth, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+            self.assertEqual(r_dm.status_code, 200)
+            body = r_dm.get_json()
+            self.assertEqual([d["mount"] for d in body["disks"]], ["C:\\"])
+            self.assertEqual(body["disk_io"][0]["drive"], "PhysicalDrive0")
+            self.assertTrue(body["log_recording"])
+            self.assertTrue(body["disk_alert_enabled"])
+            self.assertEqual(body["disk_alert_gb"], 25.0)
+            self.assertTrue(body["show_disk_io"])
+            self.assertEqual(body["stats_log"][0]["gpu_temp"], 55.0)
+
+            r_rec = client.post(
+                "/api/desktop-monitor/recording",
+                json={"enabled": True},
+                headers=auth,
+                environ_base={"REMOTE_ADDR": "127.0.0.1"},
+            )
+            self.assertEqual(r_rec.status_code, 200)
+            self.assertTrue(r_rec.get_json()["log_recording"])
+
+            r_snap = client.post(
+                "/api/desktop-monitor/snapshot",
+                json={},
+                headers=auth,
+                environ_base={"REMOTE_ADDR": "127.0.0.1"},
+            )
+            self.assertEqual(r_snap.status_code, 200)
+            self.assertTrue(r_snap.get_json()["success"])
+
+        # Verify HardwarePoller._sample_disk_io first-sample zero delta and subsequent positive delta
+        poller = sync_server.HardwarePoller.__new__(sync_server.HardwarePoller)
+        poller._prev_disk_io = None
+        poller._prev_disk_io_ts = None
+        c1 = {"Disk0": mock.Mock(read_bytes=1024 * 1024, write_bytes=2 * 1024 * 1024)}
+        c2 = {"Disk0": mock.Mock(read_bytes=3 * 1024 * 1024, write_bytes=4 * 1024 * 1024)}
+        with mock.patch.object(sync_server.psutil, "disk_io_counters", side_effect=[c1, c2]), \
+                mock.patch.object(sync_server.time, "monotonic", side_effect=[100.0, 102.0]):
+            first = poller._sample_disk_io()
+            second = poller._sample_disk_io()
+        self.assertEqual(first, [{"drive": "Disk0", "read_mb_s": 0.0, "write_mb_s": 0.0}])
+        self.assertEqual(second, [{"drive": "Disk0", "read_mb_s": 1.0, "write_mb_s": 1.0}])
+
+    def test_pair_page_uses_rust_theme_palette(self) -> None:
+        client = sync_server.app.test_client()
+        resp = client.get("/pair", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn("Pair Your Phone", html)
+        self.assertIn("#101218", html)
+        self.assertIn("#171A22", html)
+        self.assertIn("#E0662B", html)
+        self.assertIn("#F59A63", html)
+
 
 if __name__ == "__main__":
     unittest.main()
