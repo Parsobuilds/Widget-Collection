@@ -4,8 +4,8 @@
   "description": "Monitor your PC hardware, services, To-Do list, SMART goals, and AI usage from your phone.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0a0d13",
-  "theme_color": "#0d1117",
+  "background_color": "#101218",
+  "theme_color": "#101218",
   "icons": [
     {
       "src": "img/app_icon.png",
